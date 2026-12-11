@@ -577,6 +577,28 @@ val _ =
   register "linter_run" (fn limit => fn [text] => fn st =>
     let val (res, t) = timed limit (run_text st text) in (verdict res, times t @ failure res) end);
 
+(*N runs of f, each within RUN_MS, up to the first that does not close; runs is every run's ms.
+  The overlay's own limit only guards all runs together.*)
+fun repeat n run_ms f =
+  let
+    val limit = Time.fromMilliseconds (the (Int.fromString run_ms));
+    fun runs ms = ("runs", space_implode "," (map string_of_int (rev ms)));
+    fun go 0 ms = ("closes", [runs ms])
+      | go k ms =
+          let
+            val (res, t) = timed limit f;
+            val ms' = Time.toMilliseconds (#elapsed t) :: ms;
+          in if verdict res = "closes" then go (k - 1) ms' else (verdict res, runs ms' :: failure res) end;
+  in go (the (Int.fromString n)) [] end;
+
+(*linter_try_runs N RUN_MS M: `by M`, as repeat runs it; for xlint.*)
+val _ =
+  register "linter_try_runs" (fn _ => fn [n, run_ms, text] => fn st => repeat n run_ms (run_by st text));
+
+(*linter_run_runs N RUN_MS TEXT: the lemma text from the state before it, as repeat runs it.*)
+val _ =
+  register "linter_run_runs" (fn _ => fn [n, run_ms, text] => fn st => repeat n run_ms (run_text st text));
+
 (*For edit i: okI, msI, then the names missingI that the original makes and it does not, and
   the facts that differI or are reorderedI; or the messageI of its failure.*)
 fun compare_run limit st st_a (i, text) =

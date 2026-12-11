@@ -41,8 +41,10 @@ object Cmd {
 }
 
 /* Something the unused lint might delete from a lemma: an assumption, fact, `have` or `apply`.
-   Its range is what to delete, which may be wider than its text. */
-sealed case class Piece(kind: String, text: String, range: Text.Range, line: Int)
+   Its range is what to delete, which may be wider than its text. Whole is its list with keyword,
+   which xlint deletes once all items go, as it does not tidy. */
+sealed case class Piece(kind: String, text: String, range: Text.Range, line: Int,
+  whole: Option[Text.Range] = None)
 
 /* A `by` step, whose goal is the state after the command before it; split is `by M1 M2` as (M1, M2). */
 sealed case class Step(goal: Cmd, cmd: Cmd, methods: String, facts: List[String],
@@ -142,18 +144,25 @@ sealed case class Lemma(theory: Document.Node.Name, text: String, lines: Line.Do
     all_tokens.lift(all_tokens.indexOf(t) - 1).map(_.range.stop).getOrElse(t.range.start)
 
   private def assumption_pieces: List[Piece] =
-    Syntax.assumptions(cmds.head.body).map({ case (toks, deletion) => piece("assumption", toks, deletion) })
+    Syntax.assumptions(cmds.head.body).map({ case (toks, deletion, whole) =>
+      piece("assumption", toks, deletion).copy(whole = Some(whole)) })
 
   /* The only fact of `using x` takes the command with it. */
   private def fact_pieces: List[Piece] =
     cmds.flatMap { cmd =>
       if (Syntax.fact_commands(cmd.name)) {
+        val command = piece("fact", cmd.tokens)
         Syntax.fact_items(cmd.body) match {
-          case List(_) => List(piece("fact", cmd.tokens))
-          case items => items.map(piece("fact", _))
+          case List(_) => List(command)
+          case items => items.map(piece("fact", _).copy(whole = Some(command.range)))
         }
       }
-      else if (Syntax.method_commands(cmd.name)) Syntax.method_facts(cmd.body).map(piece("fact", _))
+      else if (Syntax.method_commands(cmd.name)) {
+        Syntax.method_fact_lists(cmd.body).flatMap { list =>
+          val whole = list.header.map(header => Text.Range(end_before(header), list.items.last.last.range.stop))
+          list.items.map(piece("fact", _).copy(whole = whole))
+        }
+      }
       else Nil
     }
 
