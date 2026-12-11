@@ -58,21 +58,8 @@ object Pide {
     val deps = Sessions.deps(structure.selection(session_name), progress = progress)
     val theories = deps(session_name).proper_session_theories.map(_.theory)
     val logic = structure(session_name).parent.getOrElse("Pure")
-    if (!Build.build_logic(options, logic, build_heap = true, progress = progress, dirs = dirs, strict = true).ok)
-      error("Failed to build " + quote(logic))
-
-    /* No forked proofs: a question must see every proof it starts fail or finish, and
-       Thm.consolidate_theory does not join an unnamed or non-theorem result. */
-    val resources =
-      Headless.Resources.make(options + "parallel_proofs=0", logic, Logger.make_progress(progress),
-        session_dirs = dirs, include_sessions = deps.sessions_structure.imports_topological_order,
-        progress = progress)
-    val session = resources.start_session(progress = progress)
-    val watch = new Watch(session, progress)
-    try {
-      val hol = structure.build_requirements(List(logic)).contains("HOL")
-      load_queries(session, hol)
-
+    val include = deps.sessions_structure.imports_topological_order
+    session(options, structure, logic, dirs, include, progress) { (session, hol) =>
       val checked = use_theories(session, session_name, theories, progress)
       val state = session.get_state()
 
@@ -89,6 +76,26 @@ object Pide {
 
       body(Checked(session, lemmas, definitions, hol, structure(session_name).dir, snapshots))
     }
+  }
+
+  /* A headless session on logic with the queries loaded; hol tells if logic has HOL. No forked
+     proofs: a question must see every proof it starts fail or finish, and Thm.consolidate_theory
+     does not join an unnamed or non-theorem result. */
+  def session[A](options: Options, structure: Sessions.Structure, logic: String, dirs: List[Path],
+      include_sessions: List[String], progress: Progress)(body: (Headless.Session, Boolean) => A): A = {
+    if (!Build.build_logic(options, logic, build_heap = true, progress = progress, dirs = dirs, strict = true).ok)
+      error("Failed to build " + quote(logic))
+
+    val resources =
+      Headless.Resources.make(options + "parallel_proofs=0", logic, Logger.make_progress(progress),
+        session_dirs = dirs, include_sessions = include_sessions, progress = progress)
+    val session = resources.start_session(progress = progress)
+    val watch = new Watch(session, progress)
+    try {
+      val hol = structure.build_requirements(List(logic)).contains("HOL")
+      load_queries(session, hol)
+      body(session, hol)
+    }
     finally { watch.stop(); session.stop() }
   }
 
@@ -100,9 +107,9 @@ object Pide {
     override def stopped: Boolean = outer.stopped || !session.is_ready
   }
 
-  private def use_theories(session: Headless.Session, session_name: String, theories: List[String],
-      progress: Progress): Headless.Use_Theories_Result =
-    try session.use_theories(theories, progress = new Alive(session, progress))
+  def use_theories(session: Headless.Session, session_name: String, theories: List[String],
+      progress: Progress, master_dir: String = ""): Headless.Use_Theories_Result =
+    try session.use_theories(theories, master_dir = master_dir, progress = new Alive(session, progress))
     catch {
       case exn: Throwable if Exn.is_interrupt(exn) && !session.is_ready =>
         error("Prover died loading " + session_name + ", prover log:\n" + session.syslog.content())
@@ -221,7 +228,7 @@ object Pide {
      watchdog, gets one more try alone; what it answers then stands. */
   val lost: Set[String] = Set("interrupted", "unanswered")
 
-  private def retry(session: Headless.Session, name: String, questions: List[Question], answers: Answers,
+  def retry(session: Headless.Session, name: String, questions: List[Question], answers: Answers,
       progress: Progress): Answers = {
     val again = questions.filter(question => lost(answers(question.key).verdict))
     if (again.nonEmpty) progress.echo(name + ": asking " + again.length + " cut-short questions again, one at a time")
