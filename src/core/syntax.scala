@@ -74,37 +74,51 @@ object Syntax {
     }
 
 
-  /* The arguments of fact_methods, and the facts of sections like `simp add:`. */
-  def method_facts(toks: List[Tok]): List[List[Tok]] = {
-    val facts = new scala.collection.mutable.ListBuffer[List[Tok]]
+  /* The arguments of a fact method, or the facts of a section like `simp add:` and its header. */
+  sealed case class Fact_List(header: Option[Tok], items: List[List[Tok]])
+
+  def method_facts(toks: List[Tok]): List[List[Tok]] = method_fact_lists(toks).flatMap(_.items)
+
+  def method_fact_lists(toks: List[Tok]): List[Fact_List] = {
+    val lists = new scala.collection.mutable.ListBuffer[Fact_List]
+    val items = new scala.collection.mutable.ListBuffer[List[Tok]]
+    var header: Option[Tok] = None
     var rest = toks
     var depth = 0
     var listing: Option[Int] = None   /* the paren depth of the current list of facts */
+
+    def start(depth: Option[Int], first: Option[Tok]): Unit = {
+      if (items.nonEmpty) lists += Fact_List(header, items.toList)
+      items.clear()
+      listing = depth
+      header = first
+    }
 
     while (rest.nonEmpty) {
       val t = rest.head
       section_header(rest) match {
         case Some((name, length)) =>
-          listing = if (fact_sections(name)) Some(depth) else None
+          start(if (fact_sections(name)) Some(depth) else None, Some(t))
           rest = rest.drop(length)
 
         case None if t.token.is_name && fact_methods(t.source) =>
-          listing = Some(depth)
+          start(Some(depth), None)
           rest = skip_options(rest.tail)
 
         case None if listing.contains(depth) && is_fact_start(t) =>
           val (item, after) = take_fact(rest)
-          facts += item
+          items += item
           rest = after
 
         case None =>
           if (t.is("(")) depth += 1
           else if (t.is(")")) depth -= 1
-          if (listing.exists(d => depth < d) || (listing.contains(depth) && separators(t.source))) listing = None
+          if (listing.exists(d => depth < d) || (listing.contains(depth) && separators(t.source))) start(None, None)
           rest = rest.tail
       }
     }
-    facts.toList
+    start(None, None)
+    lists.toList
   }
 
   private val separators = Set(",", ";", "|", "+", "?")
@@ -125,8 +139,9 @@ object Syntax {
     }
 
 
-  /* Each clause with its deletion range, which takes `assumes` or an `and` with it. */
-  def assumptions(toks: List[Tok]): List[(List[Tok], Text.Range)] = {
+  /* Each clause with its deletion range, which takes `assumes` or an `and` with it, and the range
+     of all clauses with `assumes`. */
+  def assumptions(toks: List[Tok]): List[(List[Tok], Text.Range, Text.Range)] = {
     def keyword(t: Tok, names: String*): Boolean = t.token.is_keyword && names.exists(t.is)
 
     val start = toks.indexWhere(keyword(_, "assumes"))
@@ -134,14 +149,15 @@ object Syntax {
     if (start < 0 || stop < 0) return Nil
 
     val clauses = split_and(toks.slice(start + 1, stop))
+    if (clauses.isEmpty) return Nil
     def after(t: Tok): Tok = toks(toks.indexOf(t) + 1)
+    val from = if (start > 0) toks(start - 1).range.stop else toks(start).range.start
+    val whole = Text.Range(from, clauses.last.last.range.stop)
 
     clauses.zipWithIndex.map {
-      case (clause, _) if clauses.length == 1 =>
-        val from = if (start > 0) toks(start - 1).range.stop else toks(start).range.start
-        (clause, Text.Range(from, clause.last.range.stop))
-      case (clause, 0) => (clause, Text.Range(toks(start).range.stop, after(clause.last).range.stop))
-      case (clause, k) => (clause, Text.Range(clauses(k - 1).last.range.stop, clause.last.range.stop))
+      case (clause, _) if clauses.length == 1 => (clause, whole, whole)
+      case (clause, 0) => (clause, Text.Range(toks(start).range.stop, after(clause.last).range.stop), whole)
+      case (clause, k) => (clause, Text.Range(clauses(k - 1).last.range.stop, clause.last.range.stop), whole)
     }
   }
 
