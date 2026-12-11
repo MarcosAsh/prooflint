@@ -1,0 +1,118 @@
+Def_Lints.thy:10: [datatype_plugins] `datatype (plugins del: code extraction lifting "quickcheck" size transfer)` takes N ms instead of N ms (medians, alone)
+
+Def_Lints.thy:27: [fun_to_primrec] `primrec` takes N ms instead of N ms for `fun` (medians, alone)
+
+Def_Lints.thy:51: [datatype_plugins] `datatype (plugins del: code extraction lifting "quickcheck" transfer)` takes N ms instead of N ms (medians, alone)
+  keeps size: a later `fun` on the type
+
+Def_Lints.thy:54: [fun_to_primrec] slow `fun`, N ms; its pattern proof alone takes N ms, so termination about N ms; stays fun: not primitive recursive
+
+Def_Lints_Code.thy:10: [diagnostic_commands] `value "[Zero, One, Two]"` takes N ms: if it is a test, move it to a test session, so that sessions importing this one do not wait for it
+
+Def_Lints_Code.thy:8: [datatype_plugins] `datatype (plugins del: extraction lifting "quickcheck" size transfer)` takes N ms instead of N ms (medians, alone)
+  keeps code: `value` later
+
+Diagnostic.thy:14: [diagnostic_commands] `find_theorems "fib (Suc _)"` takes N ms: it proves nothing, delete it (-F does)
+
+Diagnostic.thy:17: [diagnostic_commands] `thm fib.simps` takes N ms: it only prints, delete it
+
+Diagnostic.thy:20: [diagnostic_commands] `value "fib 20"` takes N ms: if it is a test, move it to a test session, so that sessions importing this one do not wait for it
+
+Diagnostic.thy:23: [diagnostic_commands] `export_code fib checking SML` takes N ms, compiling SML: if it is a test, move it to a test session, so that sessions importing this one do not wait for it
+
+Diagnostic.thy:27: [diagnostic_commands] `quickcheck` takes N ms: it proves nothing, delete it (-F does)
+
+Diagnostic.thy:32: [diagnostic_commands] `nitpick` takes N ms: it proves nothing, delete it with its `lemma ... oops` (-F does)
+
+Diagnostic.thy:37: [diagnostic_commands] `quickcheck [expect = counterexample]` takes N ms: if it is a test, move it to a test session, so that sessions importing this one do not wait for it
+
+Example.thy:12: [faster_step]
+
+Example.thy:15: [faster_step]
+
+Example.thy:20: [unused] not needed:
+  fact `length_filter_le` (line 21)
+time: N ms as written, N ms with the fix (medians, alone)
+
+Example.thy:21: [faster_step]
+
+Example.thy:24: [faster_step]
+
+Example.thy:27: [faster_step]
+
+Example.thy:42: [faster_step]
+
+Example.thy:43: [faster_step]
+
+Example.thy:6: [faster_step]
+
+Example.thy:9: [faster_step]
+
+Simp_Only.thy:12: [faster_step]
+
+Simp_Only.thy:16: [faster_step]
+
+Simp_Only.thy:21: [faster_step]
+
+Simp_Only.thy:25: [faster_step]
+
+Simp_Only.thy:31: [datatype_plugins] `datatype (plugins del: code extraction lifting "quickcheck" size transfer)` takes N ms instead of N ms (medians, alone)
+
+Simp_Only.thy:35: [faster_step]
+
+Simp_Scope.thy:14: [simp_scope] simp rules only where the steps need them: N ms as written, N ms with the fix (medians, alone)
+  line 16: `note defs[simp] = big_def small_def` -> `note defs = big_def small_def`
+  line 18: `by simp` -> `by (simp add: small_def)`
+
+Simp_Scope.thy:14: [unused] not needed:
+  fact `a` (line 19)
+  `have a : "P (big x) \<longrightarrow> P (big x)"` and its proof (line 17)
+time: N ms as written, N ms with the fix (medians, alone)
+
+Simp_Scope.thy:17: [faster_step]
+
+Simp_Scope.thy:23: [simp_scope] simp rules only where the steps need them: N ms as written, N ms with the fix (medians, alone)
+  line 25: `note [simp] = big_def small_def` -> `note big_def small_def`
+  line 28: `by simp` -> `by (simp add: small_def)`
+
+Simp_Scope.thy:36: [faster_step]
+
+Simp_Scope.thy:37: [faster_step]
+
+Simp_Scope.thy:48: [faster_step]
+
+Simp_Scope.thy:53: [simp_scope] simp rules only where the steps need them: N ms as written, N ms with the fix (medians, alone)
+  line 54: `by (simp add: sizes)` -> `by (simp add: small_def)`
+
+Simp_Scope.thy:54: [faster_step]
+
+Simp_Scope.thy:58: [faster_step]
+
+Unused.thy:12: [unused] not needed:
+  fact `using assms` (line 15)
+time: N ms as written, N ms with the fix (medians, alone)
+not needed, but removing them changes the statement:
+  assumption `"y = y"` (line 13)
+
+Unused.thy:18: [unused] not needed:
+  `have h2 : "rev [] = ([] :: nat list)"` and its proof (line 21)
+  fact `using h1` (line 22)
+  `have h1 : "length (xs @ ys) = length xs + length ys"` and its proof (line 20)
+time: N ms as written, N ms with the fix (medians, alone)
+
+Unused.thy:26: [unused] not needed:
+  `apply (rule impI)` (line 27)
+time: N ms as written, N ms with the fix (medians, alone)
+
+Unused.thy:32: [unused] not needed:
+  fact `append_Nil2` (line 33)
+time: N ms as written, N ms with the fix (medians, alone)
+
+Unused.thy:33: [faster_step]
+
+Unused.thy:52: [faster_step]
+
+Unused.thy:8: [unused] not needed:
+  fact `using append_Nil` (line 9)
+  fact `rev_append` (line 9)
+time: N ms as written, N ms with the fix (medians, alone)
