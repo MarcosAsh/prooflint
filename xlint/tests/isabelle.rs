@@ -160,8 +160,7 @@ fn isabelle_offsets_are_bytes_of_a_file_with_raw_and_escaped_symbols() {
     );
 }
 
-/// The suggestion and its checks, not the timing, which a loaded machine upsets: the
-/// faster_step finding itself is in the parity run against the Scala linter.
+/// Checks the suggestion, not its timing, which a loaded machine upsets.
 #[test]
 fn isabelle_suggests_simp_only_with_the_rules_a_slow_simp_used() {
     let Some((mut prover, loaded, _)) = server("provers/isabelle/test", "Symbols.thy") else {
