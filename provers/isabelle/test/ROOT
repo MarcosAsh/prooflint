@@ -1,0 +1,4 @@
+session Xlint_Symbols = HOL +
+  description "Theories for the xlint server (xlint/tests/isabelle.rs)."
+  theories
+    Symbols
