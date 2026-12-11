@@ -1,5 +1,5 @@
 /* Check a session once in a headless PIDE session, then ask the prover questions about single
-   lemmas: each is a print function of ml/linter_query.ML, attached to a command as an overlay. */
+   lemmas: each is a print function of ml/linter_*.ML, attached to a command as an overlay. */
 
 package isabelle.isabelle_linter
 
