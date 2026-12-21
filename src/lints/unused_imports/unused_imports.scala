@@ -422,28 +422,53 @@ object Unused_Imports {
 
   /* the lint */
 
-  def run(options: Options, session: String, dirs: List[Path], progress: Progress, fix: Boolean): Unit = {
+  private case class Checked(scope: Scope, proposed: Set[Edge], considered: Int, result: Result,
+    baseline: Round, uses: Map[String, Uses])
+
+  def run(options: Options, session: String, dirs: List[Path], progress: Progress, fix: Boolean): Unit =
+    search(options, session, dirs, progress, None).foreach {
+      case Checked(scope, proposed, considered, result, baseline, uses) =>
+        report(scope, proposed, considered, result, baseline, uses, progress)
+        if (fix) apply_fix(scope, result, progress)
+    }
+
+  /* xlint can only edit the theory, so leave fixes that need ROOT to the session linter. */
+  def theory(options: Options, session: String, dirs: List[Path], progress: Progress, thy: String)
+      : Option[(Found, Option[Set[Int]])] =
+    for {
+      Checked(scope, _, _, result, baseline, uses) <- search(options, session, dirs, progress, Some(thy))
+      if result.removed.nonEmpty
+    } yield {
+      val graph = scope.graph
+      val fix = Option.when(dropped(scope, graph.without(result.removed)).isEmpty)(indices(graph, thy, result.removed))
+      finding(scope, result, baseline, uses, thy) -> fix
+    }
+
+  private def search(options: Options, session: String, dirs: List[Path], progress: Progress,
+      only: Option[String]): Option[Checked] = {
     val distribution = options.bool("unused_imports_distribution")
     val scope = read_scope(options, session, dirs, progress)
     val graph = scope.graph
     val uses = ask_uses(options, scope, dirs, progress)
     val considered = scope.own.map(thy => graph.imports_of(thy).count(scope.in_scope(_, distribution))).sum
-    val proposed = propose(scope, uses, graph, distribution)
+    val proposed = propose(scope, uses, graph, distribution).filter(edge => only.forall(_ == edge._1))
     progress.echo(name + ": " + plural(proposed.size, "removal") + " proposed of " + plural(considered, "import") + " in scope")
 
-    if (proposed.isEmpty) progress.echo("\n0 findings")
+    if (proposed.isEmpty) {
+      progress.echo("\n0 findings")
+      None
+    }
     else {
       val outside = scope.structure.build_requirements(scope.sessions).filterNot(scope.sessions.contains)
       Patch.check_built(options, dirs, outside)
-      val keep = proper_string(options.string("unused_imports_dir")).map(Path.explode)
-      def body(dir: Path): Unit = {
+      val keep = if (only.isDefined) None else proper_string(options.string("unused_imports_dir")).map(Path.explode)
+      def body(dir: Path): Option[Checked] = {
         val copy = new Copy(options, dirs, scope, dir + scope.dir.base, progress)
         try {
           val baseline = copy.build(Set.empty)
           if (!baseline.ok) error("The copy of " + session + " does not build as it is")
           val result = new Search(copy, scope, baseline, options.int("unused_imports_builds")).run(proposed)
-          report(scope, proposed, considered, result, baseline, uses, progress)
-          if (fix) apply_fix(scope, result, progress)
+          Some(Checked(scope, proposed, considered, result, baseline, uses))
         }
         finally { Patch.clean(options, copy.sessions) }
       }

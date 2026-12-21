@@ -124,7 +124,84 @@ object Xlint_Server {
       ms = answer.get("runs").toList.flatMap(Library.space_explode(',', _)).flatMap(Value.Long.unapply),
       message = answer.get("message").getOrElse(""))
 
-  final class Loaded(val offsets: Offsets, val decls: Map[String, Lemma])
+  final class Loaded(val offsets: Offsets, val decls: Map[String, Lemma], val snapshot: Document.Snapshot,
+      val owner: Option[String], val checked: () => Pide.Checked, val expected: Set[String]) {
+    val cmds = Cmd.read(snapshot.node)
+
+    def diagnostics: List[JSON.T] = {
+      val lines = Line.Document(offsets.text)
+      val owners = decls.values.flatMap(l => l.cmds.map(_.command.id -> l)).toMap
+      for (cmd <- cmds.drop(1) if Diagnostic_Commands.diagnostic(cmd)) yield {
+        val category = Diagnostic_Commands.category(cmd, expected)
+        val range = owners.get(cmd.command.id) match {
+          case Some(lemma) if category == "exploration" => Diagnostic_Commands.delete(lemma, cmd, expected)._1
+          case _ => Diagnostic_Commands.deletion(offsets.text, cmd.range.start, cmd.span_stop)
+        }
+        JSON.Object("name" -> cmd.name, "text" -> offsets.source(cmd.range).takeWhile(_ != '\n'),
+          "category" -> category, "line" -> lines.position(cmd.range.start).line1,
+          "range" -> offsets.range(range), "ms" -> Diagnostic_Commands.time(snapshot, cmd).ms)
+      }
+    }
+
+    def commands: List[JSON.T] =
+      cmds.map(cmd => JSON.Object("kind" -> cmd.name, "text" -> offsets.source(cmd.range),
+        "range" -> offsets.range(cmd.range), "ms" -> Diagnostic_Commands.time(snapshot, cmd).ms))
+
+    def finding(name: String, line: Int, message: String, edits: List[(Text.Range, String)]): JSON.T =
+      JSON.Object("lint" -> name, "decl" -> snapshot.node_name.theory, "line" -> line, "message" -> message,
+        "edits" -> edits.map({ case (range, text) =>
+          JSON.Object("range" -> offsets.range(range), "text" -> text) }))
+  }
+
+  /* Isabelle tracks scoped notes and generated names across commands. */
+  private val native = Map("definitions" -> List(Datatype_Plugins, Fun_To_Primrec),
+    "simp_scope" -> List(Simp_Scope))
+
+  private def check_lint(loaded: Loaded, request: JSON.T, options: Options, dirs: List[Path],
+      progress: Progress): List[JSON.T] = {
+    val name = JSON.string(request, "name").getOrElse(error("Missing lint name"))
+    val runs = JSON.int(request, "runs").getOrElse(3) max 1
+    val timeout = JSON.long(request, "timeout_ms").getOrElse(30000L) / 1000.0
+    val slow = JSON.long(request, "simp_scope_slow_ms").getOrElse(1000L) / 1000.0
+    val speedup = JSON.double(request, "simp_scope_speedup").getOrElse(1.2)
+    val factor = JSON.double(request, "factor").getOrElse(5.0)
+    val opts = options + ("linter_timeout=" + timeout) + ("linter_factor=" + factor) +
+      ("definition_runs=" + runs) + ("simp_scope_runs=" + runs) +
+      ("simp_scope_slow=" + slow) + ("simp_scope_speedup=" + speedup)
+
+    if (name == Unused_Imports.name) {
+      val node = loaded.snapshot.node_name
+      if (loaded.snapshot.node.thy.imports.length < 2) Nil
+      else loaded.owner.toList.flatMap { session =>
+        /* Patched sessions share heap names across concurrent servers. */
+        val lock = Path.explode("$ISABELLE_HOME_USER/xlint-imports.lock").file
+        using(new java.io.RandomAccessFile(lock, "rw")) { handle =>
+          using(handle.getChannel.nn.lock().nn) { _ =>
+            Unused_Imports.theory(opts, session, dirs, progress, node.theory).toList.map {
+              case (found, fix) =>
+                val note = if (fix.isDefined) "" else "\n  also needs a ROOT edit. Run isabelle linter -F -l unused_imports"
+                val edits = fix.toList.flatMap(Patch.import_deletions(loaded.offsets.text, _)).map(_ -> "")
+                loaded.finding(name, found.line, found.message.stripPrefix("[" + name + "] ") + note, edits)
+            }
+          }
+        }
+      }
+    }
+    else {
+      val checked = loaded.checked()
+      native.getOrElse(name, error("Unknown lint " + name)).flatMap { lint =>
+        val targets = lint.targets(checked)
+        val answers = Pide.rounds(checked.session, lint.name, progress, batch = opts.int("linter_batch"))(
+          lint.ask(targets, _, opts))
+        lint.report(targets, answers, opts).map { found =>
+          val lemma = found.lemma
+          val edits = found.fix.toList.flatMap(text => Tool.changes(lemma.source, text, lemma.start))
+          val prefix = if (name == "definitions") found.lint + ": " else ""
+          loaded.finding(name, found.line, prefix + found.message, edits)
+        }
+      }
+    }
+  }
 
   /* Overlays are keyed by tag, as a client key may look like another's internal one. */
   def plan(loaded: Loaded, question: JSON.T, tag: String): Plan = {
@@ -157,6 +234,16 @@ object Xlint_Server {
         if (edits.exists({ case (range, _) => range.start < lemma.start || range.stop > lemma.stop }))
           Plan(key, serial, Nil, _ => answer(key, "fails", message = "edit outside the declaration"))
         else repeated("linter_run_runs", lemma.before.command, lemma.replace_all(edits))
+
+      case "stats" if Simp_Hygiene.available =>
+        val q = Pide.Question(tag, lemma.theory, lemma.before.command, "linter_rule_stats",
+          List(Simp_Hygiene.named_source(lemma)), Time.ms(run_ms))
+        Plan(key, serial, List(q), answers => {
+          val stats = Simp_Hygiene.stats(lemma, answers(tag)).filter(_.finished)
+          val rules = stats.toList.flatMap(_.rules.toList).map({ case (name, rule) =>
+            JSON.Object("name" -> name, "tried" -> rule.candidates, "used" -> rule.rewrites) })
+          JSON.Object("key" -> key, "verdict" -> (if (stats.isDefined) "closes" else "fails"), "rules" -> rules)
+        })
 
       case "step" =>
         repeated("linter_try_runs", step.goal.command, Symbol.encode(get("text", JSON.string)))
@@ -244,7 +331,7 @@ object Xlint_Server {
   def hello: JSON.Object.T =
     JSON.Object("response" -> "hello", "hello" ->
       JSON.Object("prover" -> "isabelle", "version" -> Isabelle_System.getenv("ISABELLE_IDENTIFIER"),
-        "closers" -> Faster_Step.methods))
+        "native_lints" -> (Unused_Imports.name :: native.keys.toList), "closers" -> Faster_Step.methods))
 
   def serve(options: Options, dirs: List[Path], session_name: Option[String], logic: String,
       progress: Progress): Unit = {
@@ -260,9 +347,10 @@ object Xlint_Server {
               try {
                 val file = Path.explode(JSON.string(request, "file").getOrElse(error("Load without file")))
                 load(options, dirs, session_name, logic, file.absolute, progress) { (session, loaded) =>
-                  channel.send(JSON.Object("response" -> "loaded", "decls" -> loaded.decls.toList.sortBy(_._2.start)
+                  channel.send(JSON.Object("response" -> "loaded", "diagnostics" -> loaded.diagnostics,
+                    "commands" -> loaded.commands, "decls" -> loaded.decls.toList.sortBy(_._2.start)
                     .map({ case (key, lemma) => decl(key, lemma, loaded.offsets) })))
-                  answer_questions(channel, session, loaded, progress)
+                  answer_questions(channel, session, loaded, options, dirs, progress)
                 }
                 done = true
               }
@@ -275,7 +363,7 @@ object Xlint_Server {
 
   /* Answer the loaded file's questions until the input ends. */
   private def answer_questions(channel: Channel, session: Headless.Session, loaded: Loaded,
-      progress: Progress): Unit = {
+      options: Options, dirs: List[Path], progress: Progress): Unit = {
     var done = false
     while (!done) {
       channel.next() match {
@@ -283,6 +371,9 @@ object Xlint_Server {
         case Some(request) =>
           JSON.string(request, "request") match {
             case Some("hello") => channel.send(hello)
+            case Some("lint") =>
+              val findings = check_lint(loaded, request, options, dirs, progress)
+              channel.send(JSON.Object("response" -> "findings", "findings" -> findings))
             case Some("ask") =>
               val batch = new scala.collection.mutable.ListBuffer[JSON.T]
               var next: Option[JSON.T] = Some(request)
@@ -334,7 +425,7 @@ object Xlint_Server {
           (logic, Nil, file.drop_ext.base.implode, file.dir.implode)
       }
 
-    Pide.session(options, structure, parent, dirs, include, progress) { (session, _) =>
+    Pide.session(options, structure, parent, dirs, include, progress) { (session, hol) =>
       val result = Pide.use_theories(session, file.implode, List(theory), progress, master_dir = master_dir)
       val name =
         result.nodes.map(_._1).find(_.path.canonical_file == file.canonical_file)
@@ -346,7 +437,24 @@ object Xlint_Server {
       val lemmas = Lemma.read(session.get_state(), snapshot)
       progress.echo(lemmas.count(_.ok).toString + " of " + lemmas.length + " lemmas check")
       val decls = lemmas.map(lemma => (file.implode + ":" + offsets.byte(lemma.start)) -> lemma).toMap
-      body(session, new Loaded(offsets, decls))
+      val owner = found.map(_._1)
+      val expected = result.nodes.flatMap({ case (n, _) =>
+        Diagnostic_Commands.expecting(Cmd.read(result.snapshot(n).node)) }).toSet
+      lazy val checked = {
+        val downstream = found match {
+          case Some((s, _, deps)) =>
+            val own = deps(s).proper_session_theories
+            new Downstream(() => Downstream.formal(offsets.text), () => {
+              val imports = own.map(n => n -> deps(s).known_theories(n.theory).imports.map(_._1)).toMap
+              Downstream.importers(imports, name).map(n => Downstream.formal(Symbol.encode(File.read(n.path)))) :::
+                Downstream.session_texts(structure, s, own.map(_.path))
+            })
+          case None => new Downstream(() => Downstream.formal(offsets.text), () => Nil)
+        }
+        val definitions = Lemma.definitions(session.get_state(), snapshot, downstream)
+        Pide.Checked(session, lemmas, definitions, hol, file.dir, List(snapshot))
+      }
+      body(session, new Loaded(offsets, decls, snapshot, owner, () => checked, expected))
     }
   }
 

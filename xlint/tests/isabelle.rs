@@ -241,3 +241,80 @@ fn isabelle_suggests_simp_only_with_the_rules_a_slow_simp_used() {
         .unwrap();
     assert!(answers.iter().all(|a| a.closes()), "{answers:?}");
 }
+
+#[test]
+fn isabelle_diagnostics_keep_tests_and_remove_exploration() {
+    use xlint::lints::diagnostic_commands::DiagnosticCommands;
+    let Some((mut prover, loaded, file)) = server("test", "Diagnostic.thy") else {
+        return;
+    };
+    let source = std::fs::read_to_string(file).unwrap();
+    for cmd in &loaded.commands {
+        assert_eq!(source[cmd.range.start..cmd.range.stop], cmd.text);
+    }
+    let found = DiagnosticCommands.read(&loaded);
+    assert_eq!(found.len(), 7);
+    let (edits, count) = fix::disjoint(&found);
+    assert_eq!(count, 3);
+    let fixed = fix::apply(&source, &edits).unwrap();
+    assert!(fixed.contains("quickcheck [expect = counterexample]"));
+    assert!(fixed.contains("export_code fib checking SML"));
+    assert!(!fixed.contains("find_theorems"));
+    assert!(!fixed.contains("lemma \"fib n \\<ge> n\""));
+    assert!(!fixed.contains("\n  quickcheck\n"));
+    assert!(prover.native_lint("unused", &options()).unwrap().is_none());
+    assert_eq!(
+        prover.native_lint("unused_imports", &options()).unwrap(),
+        Some(vec![])
+    );
+}
+
+#[test]
+fn isabelle_definitions_keep_induction_rules_used_in_other_theories() {
+    let Some((mut prover, _, file)) = server("test", "Def_Lints.thy") else {
+        return;
+    };
+    let found = prover
+        .native_lint("definitions", &options())
+        .unwrap()
+        .unwrap();
+    let source = std::fs::read_to_string(file).unwrap();
+    let (edits, _) = fix::disjoint(&found);
+    let fixed = fix::apply(&source, &edits).unwrap();
+    assert!(fixed.contains("\nfun sum_upto "));
+    assert!(fixed.contains("\nfun mirror "));
+    for edit in edits {
+        if edit.text == "primrec" {
+            assert_eq!(&source[edit.range.start..edit.range.stop], "fun");
+        }
+    }
+}
+
+#[test]
+fn isabelle_removes_a_redundant_import_after_building_a_copy() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("redundant");
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "theory Top (* α *) imports Base Child begin\nlemma \"x = x\" by simp\nend\n";
+    for (name, text) in [
+        ("ROOT", "session Xlint_Redundant = HOL + theories Top\n"),
+        ("Base.thy", "theory Base imports Main begin end\n"),
+        ("Child.thy", "theory Child imports Base begin end\n"),
+        ("Top.thy", source),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let Some((mut prover, _, file)) = server(dir.to_str().unwrap(), "Top.thy") else {
+        return;
+    };
+    let found = prover
+        .native_lint("unused_imports", &options())
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    let (edits, _) = fix::disjoint(&found);
+    assert_eq!(
+        fix::apply(source, &edits).unwrap(),
+        source.replace(" Base", "")
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), source);
+}

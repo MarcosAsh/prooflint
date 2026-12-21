@@ -55,3 +55,51 @@ fn a_batch_larger_than_the_pipes_is_answered() {
 fn a_server_that_stops_reading_fails_the_batch() {
     assert!(ask("exec 0<&- sleep 30").is_err());
 }
+
+#[test]
+fn only_selected_native_lints_run_and_their_fixes_use_byte_offsets() {
+    use xlint::lint::Options;
+    use xlint::session::Session;
+
+    let script = r#"
+read -r hello
+echo '{"response":"hello","hello":{"prover":"test","version":"1","native_lints":["definitions","simp_scope"]}}'
+read -r load
+echo '{"response":"loaded","decls":[]}'
+read -r lint
+case "$lint" in
+  *'"request":"lint","name":"definitions"'*'"runs":7,'*) ;;
+  *) exit 1 ;;
+esac
+echo '{"response":"findings","findings":[{"lint":"definitions","decl":"d","line":2,"message":"cheaper","edits":[{"range":{"start":3,"stop":6},"text":"primrec"}]}]}'
+"#;
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("native.thy");
+    std::fs::write(&file, "α\nfun f").unwrap();
+    let options = Options {
+        runs: 7,
+        ..Options::default()
+    };
+    let session = Session {
+        lints: Some(&["definitions".into()]),
+        options: &options,
+        log: None,
+        fix: true,
+        jobs: 1,
+    };
+    let start = || {
+        let mut server = Server::start(&["sh".into(), "-c".into(), script.into()])?;
+        server.hello()?;
+        Ok(Box::new(server) as Box<dyn Prover>)
+    };
+    let mut report = Vec::new();
+    let counts = session
+        .lint_files(&[file.display().to_string()], start, &mut report)
+        .unwrap();
+    assert_eq!(counts, (1, 0));
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "α\nprimrec f");
+    assert!(
+        String::from_utf8(report)
+            .unwrap()
+            .contains("[definitions] cheaper")
+    );
+}

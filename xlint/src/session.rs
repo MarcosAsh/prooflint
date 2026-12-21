@@ -43,6 +43,19 @@ impl Session<'_> {
             {
                 continue;
             }
+            if let Some(checked) = prover.native_lint(lint.name(), self.options)? {
+                if let Some(log) = log {
+                    let file = file.replace(['\t', '\n'], " ");
+                    let row = format!(
+                        "{}\t{file}\tlint\tchecked\t\t{} findings\n",
+                        lint.name(),
+                        checked.len()
+                    );
+                    append(log, row.as_bytes())?;
+                }
+                findings.extend(checked);
+                continue;
+            }
             let answers = rounds::run(prover, lint.as_ref(), decls, self.options, log)?;
             findings.extend(lint.read(&loaded));
             findings.extend(lint.report(decls, &answers, self.options));

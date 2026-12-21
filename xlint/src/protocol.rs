@@ -110,6 +110,9 @@ pub struct Hello {
     /// Methods `faster_step` tries in place of a step.
     #[serde(default)]
     pub closers: Vec<String>,
+    /// Lints that need a prover-specific check, such as a session rebuild.
+    #[serde(default)]
+    pub native_lints: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -192,8 +195,20 @@ impl Answer {
 #[serde(tag = "request", rename_all = "snake_case")]
 pub enum Request {
     Hello,
-    Load { file: String },
-    Ask { question: Question },
+    Load {
+        file: String,
+    },
+    Ask {
+        question: Question,
+    },
+    Lint {
+        name: String,
+        timeout_ms: u64,
+        runs: u32,
+        factor: f64,
+        simp_scope_slow_ms: u64,
+        simp_scope_speedup: f64,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -208,6 +223,9 @@ pub enum Response {
     },
     Answer {
         answer: Answer,
+    },
+    Findings {
+        findings: Vec<crate::lint::Finding>,
     },
     Error {
         message: String,

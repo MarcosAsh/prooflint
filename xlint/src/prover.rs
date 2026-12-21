@@ -1,5 +1,6 @@
 //! A prover behind the protocol: a server process that reads requests and writes responses.
 
+use crate::lint::{Finding, Options};
 use crate::protocol::{Answer, File, Hello, Question, Request, Response};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -9,11 +10,15 @@ pub type Result<T> = std::result::Result<T, String>;
 pub trait Prover {
     fn hello(&mut self) -> Result<Hello>;
     fn load(&mut self, file: &str) -> Result<File>;
+    fn native_lint(&mut self, _name: &str, _options: &Options) -> Result<Option<Vec<Finding>>> {
+        Ok(None)
+    }
     /// All questions go out at once; the server may answer them in any order.
     fn ask(&mut self, questions: &[Question]) -> Result<Vec<Answer>>;
 }
 
 pub struct Server {
+    native_lints: Vec<String>,
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
@@ -31,6 +36,7 @@ impl Server {
         let input = child.stdin.take().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
         Ok(Server {
+            native_lints: Vec::new(),
             child,
             input,
             output,
@@ -82,7 +88,10 @@ impl Prover for Server {
     fn hello(&mut self) -> Result<Hello> {
         self.send(&Request::Hello)?;
         match self.receive()? {
-            Response::Hello { hello } => Ok(hello),
+            Response::Hello { hello } => {
+                self.native_lints.clone_from(&hello.native_lints);
+                Ok(hello)
+            }
             other => Err(format!("expected hello, got {other:?}")),
         }
     }
@@ -97,6 +106,26 @@ impl Prover for Server {
         }
     }
 
+    fn native_lint(&mut self, name: &str, options: &Options) -> Result<Option<Vec<Finding>>> {
+        if !self.native_lints.iter().any(|lint| lint == name) {
+            return Ok(None);
+        }
+        self.send(&Request::Lint {
+            name: name.to_string(),
+            timeout_ms: options.timeout_ms,
+            runs: options.runs,
+            factor: options.factor,
+            simp_scope_slow_ms: options.simp_scope_slow_ms,
+            simp_scope_speedup: options.simp_scope_speedup,
+        })?;
+        match self.receive()? {
+            Response::Findings { findings } if findings.iter().all(|f| f.lint == name) => {
+                Ok(Some(findings))
+            }
+            other => Err(format!("expected {name} findings, got {other:?}")),
+        }
+    }
+
     /// Questions go out from their own thread, since a server that answers as it reads stops
     /// reading once its output pipe is full.
     fn ask(&mut self, questions: &[Question]) -> Result<Vec<Answer>> {
@@ -104,6 +133,7 @@ impl Prover for Server {
             child,
             input,
             output,
+            ..
         } = self;
         // the side that fails kills the server, so the other one stops waiting
         let child = std::sync::Mutex::new(child);

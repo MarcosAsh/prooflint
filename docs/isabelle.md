@@ -29,6 +29,25 @@ patch -p1 < ~/dev/prooflint/etc/simpstats.patch
 echo -n Isabelle2026-simpstats > etc/ISABELLE_IDENTIFIER
 ```
 
+## Checking one theory with xlint
+
+From the repository root, with the Isabelle component registered as above, run
+
+```bash
+(cd xlint && cargo build)
+xlint/target/debug/xlint -s "isabelle xlint_server -d test" -l unused test/Unused.thy
+```
+
+Use the Isabelle2026 executable registered to this checkout. Add `-F` to apply fixes.
+For several theories, use `-j 1` to time proofs one file at a time.
+
+The Rust lints handle `unused`, `faster_step`, `diagnostic_commands` and, with the patch above,
+`simp_hygiene` rule counts. Isabelle checks `simp_scope` and `definitions` (both `datatype_plugins`
+and `fun_to_primrec`) and sends xlint the findings and edits. The server needs a session for
+`unused_imports`. It builds a copy with the proposed removals for that theory. If the fix also
+needs a change to `ROOT`, xlint reports it and leaves both files alone. Run
+`isabelle linter -F -l unused_imports -d DIR SESSION` to apply those changes together.
+
 ## Other tools
 
 - `isabelle linter_census` shows where a build's checking time went, from its stored timings.

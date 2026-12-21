@@ -94,7 +94,7 @@ impl Options {
 }
 
 /// The edits are the fix, each checked by the prover.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Finding {
     pub lint: String,
     pub decl: String,
