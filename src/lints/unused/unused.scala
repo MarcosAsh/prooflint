@@ -41,7 +41,7 @@ object Unused extends Lint {
     if (fixed.isEmpty) Right(Unneeded(pieces, None))
     else {
       val question = Pide.Question(lemma.key + ":time", lemma.theory, lemma.before.command, "linter_runs",
-        List(options.int("unused_runs").toString, lemma.without(Nil), lemma.without(fixed.map(_.range))),
+        List(options.int("unused_runs").toString, lemma.source, lemma.without(fixed)),
         budget, serial = true)
       answers.get(question.key) match {
         case None => Left(List(question))
@@ -113,7 +113,7 @@ object Unused extends Lint {
   /* The lemma with pieces deleted, re-run from the state before it. */
   private def rerun(lemma: Lemma, key: String, pieces: List[Piece], timeout: Time): Pide.Question =
     Pide.Question(lemma.key + ":" + key, lemma.theory, lemma.before.command, "linter_run",
-      List(lemma.without(pieces.map(_.range))), timeout)
+      List(lemma.without(pieces)), timeout)
 
 
   /* lint interface */
@@ -136,7 +136,7 @@ object Unused extends Lint {
     val lines =
       section("not needed:", others) ::: timing :::
       section("not needed, but removing them changes the statement:", assumptions)
-    val fix = if (others.isEmpty) None else Some(lemma.without(others.map(_.range)))
+    val fix = if (others.isEmpty) None else Some(lemma.without(others))
 
     Finding(name, lemma, lemma.line, lines.mkString("\n"), fix)
   }

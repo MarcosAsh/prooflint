@@ -40,9 +40,7 @@ object Cmd {
       .map({ case (command, offset) => Cmd(command, offset) }).filter(_.tokens.nonEmpty).toList
 }
 
-/* Something the unused lint might delete from a lemma: an assumption, fact, `have` or `apply`.
-   Its range is what to delete, which may be wider than its text. Whole is its list with keyword,
-   which xlint deletes once all items go, as it does not tidy. */
+/* The deletion range can include white space. The last item takes its whole list and keyword. */
 sealed case class Piece(kind: String, text: String, range: Text.Range, line: Int,
   whole: Option[Text.Range] = None)
 
@@ -72,16 +70,23 @@ sealed case class Lemma(theory: Document.Node.Name, text: String, lines: Line.Do
 
   def replace_all(edits: List[(Text.Range, String)]): String = Lemma.edit(source, start, edits)
 
-  /* The source with the ranges deleted, then tidied of any keyword left empty. */
-  def without(ranges: List[Text.Range]): String = {
+  private lazy val lists = pieces.groupBy(_.whole)
+
+  /* A deleted `have` can contain other deletions. */
+  def without(dropped: List[Piece]): String = {
+    val removed = dropped.toSet
+    val ranges = dropped.map { piece =>
+      piece.whole match {
+        case Some(whole) if lists(piece.whole).forall(removed) => whole
+        case _ => piece.range
+      }
+    }
     val merged =
       ranges.sortBy(_.start).foldLeft(List.empty[Text.Range]) {
         case (last :: done, next) if next.start <= last.stop => Text.Range(last.start, last.stop max next.stop) :: done
         case (done, next) => next :: done
       }
-    val deleted =
-      merged.foldLeft(source)((text, range) => text.substring(0, range.start - start).nn + text.substring(range.stop - start))
-    Syntax.tidy(deleted)
+    merged.foldLeft(source)((text, range) => text.substring(0, range.start - start).nn + text.substring(range.stop - start))
   }
 
 

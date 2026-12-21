@@ -85,6 +85,7 @@ object Syntax {
     var header: Option[Tok] = None
     var rest = toks
     var depth = 0
+    var method_start = true
     var listing: Option[Int] = None   /* the paren depth of the current list of facts */
 
     def start(depth: Option[Int], first: Option[Tok]): Unit = {
@@ -96,7 +97,7 @@ object Syntax {
 
     while (rest.nonEmpty) {
       val t = rest.head
-      section_header(rest) match {
+      section_header(rest, method_start) match {
         case Some((name, length)) =>
           start(if (fact_sections(name)) Some(depth) else None, Some(t))
           rest = rest.drop(length)
@@ -116,6 +117,7 @@ object Syntax {
           if (listing.exists(d => depth < d) || (listing.contains(depth) && separators(t.source))) start(None, None)
           rest = rest.tail
       }
+      method_start = t.is("(") || separators(t.source)
     }
     start(None, None)
     lists.toList
@@ -123,9 +125,19 @@ object Syntax {
 
   private val separators = Set(",", ";", "|", "+", "?")
 
-  /* A header like `add:` or `simp!:`, with its length in tokens. */
-  private def section_header(toks: List[Tok]): Option[(String, Int)] =
+  private val modifiers = Map(
+    "simp" -> Set("add", "del", "flip", "only"),
+    "cong" -> Set("add", "del"),
+    "iff" -> Set("add", "del"),
+    "split" -> Set("del"))
+
+  /* In `auto simp add: a` the header includes `simp`. In `simp add: a` it is the method.
+     A header like `simp del:` ends the preceding list even though we don't try its facts. */
+  private def section_header(toks: List[Tok], method_start: Boolean): Option[(String, Int)] =
     toks match {
+      case modifier :: kind :: colon :: _
+        if !method_start && colon.is(":") && modifiers.get(modifier.source).exists(_(kind.source)) =>
+          Some((kind.source, 3))
       case name :: colon :: _ if name.token.is_name && colon.is(":") => Some((name.source, 2))
       case name :: bang :: colon :: _ if name.token.is_name && bang.is("!") && colon.is(":") => Some((name.source, 3))
       case _ => None

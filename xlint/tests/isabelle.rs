@@ -85,9 +85,10 @@ fn names(loaded: &File, findings: &[Finding]) -> Vec<String> {
 
 /// The Scala linter's linter_factor, so that both give the same budget.
 fn options() -> Options {
-    let mut options = Options::default();
-    options.factor = 5.0;
-    options
+    Options {
+        factor: 5.0,
+        ..Options::default()
+    }
 }
 
 #[test]
@@ -103,6 +104,53 @@ fn isabelle_finds_what_the_comments_of_the_unused_example_say() {
         found[1].message
     );
     assert!(found[2].message.contains("have h1"), "{}", found[2].message);
+}
+
+#[test]
+fn both_linters_remove_empty_lists_without_rewriting_the_rest_of_the_lemma() {
+    let Some((mut prover, loaded, file)) = server("provers/isabelle/test", "Unused_Lists.thy")
+    else {
+        return;
+    };
+    let found = findings(&mut prover, &Unused, &loaded, &options());
+    drop(prover);
+    assert_eq!(found.len(), 8);
+    let source = std::fs::read_to_string(file).unwrap();
+    let (edits, _) = fix::disjoint(&found);
+    let fixed = fix::apply(&source, &edits).unwrap();
+    let expected = source
+        .replace("using append_Nil ", "")
+        .replace("unfolding append_Nil rev_append ", "")
+        .replace(" simp add: append_Nil elim!: conjE", "")
+        .replace(" simp only: append_Nil", "")
+        .replace("rev_rev_ident append_Nil", "rev_rev_ident")
+        .replace(" simp: rev_append", "")
+        .replace("using rev_append ", "")
+        .replace("; simp add: append_Nil", "; simp");
+    assert_eq!(fixed, expected);
+
+    // Run -F on a copy so the fixture stays unchanged.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("unused_lists");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("ROOT"),
+        "session Unused_Lists = HOL + theories Unused_Lists\n",
+    )
+    .unwrap();
+    let theory = dir.join("Unused_Lists.thy");
+    std::fs::write(&theory, &source).unwrap();
+    let result = Command::new(isabelle())
+        .args(["linter", "-F", "-l", "unused", "-d"])
+        .arg(&dir)
+        .arg("Unused_Lists")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(theory).unwrap(), expected);
 }
 
 #[test]
