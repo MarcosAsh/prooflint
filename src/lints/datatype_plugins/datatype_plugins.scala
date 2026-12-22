@@ -134,8 +134,15 @@ object Datatype_Plugins extends Lint {
         plan(lemma, answer).delete match {
           case Nil => Right(None)
           case delete =>
+            val together =
+              Definitions.names(lemma, List(edited(lemma, delete)), options).copy(key = question.key + ":together")
             val timing = Definitions.timing(lemma, edited(lemma, delete), answer, options)
-            answers.get(timing.key) match {
+            /* Each plugin was only checked alone. */
+            val checked = if (delete.length == 1) Some(true)
+              else answers.get(together.key).map(a => a.closes && Definitions.compared(a, 1).isDefined)
+            if (checked.isEmpty) Left(List(together))
+            else if (checked.contains(false)) Right(None)
+            else answers.get(timing.key) match {
               case None => Left(List(timing))
               case Some(times) => Right(if (Definitions.saves(times, options)) Some(Fix(delete, times.medians)) else None)
             }

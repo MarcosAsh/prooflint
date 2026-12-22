@@ -27,7 +27,7 @@ object Definitions {
 
   /* The definition as written and fixed, alone; each run gets the budget. */
   def timing(lemma: Lemma, fixed: String, original: Pide.Answer, options: Options): Pide.Question =
-    Pide.Question(lemma.key + ":time", lemma.theory, lemma.before.command, "linter_runs",
+    Pide.Question(lemma.key + ":time:" + SHA1.digest(fixed), lemma.theory, lemma.before.command, "linter_runs",
       List(options.int("definition_runs").toString, lemma.source, fixed), Time.ms(Pide.budget(original, options)),
       serial = true)
 

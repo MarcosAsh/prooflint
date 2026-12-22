@@ -13,18 +13,17 @@ object Tool {
   /* simp_hygiene runs by default only where Isabelle counts simp rules. */
   val default_lints: List[Lint] = lints.filter(lint => lint != Simp_Hygiene || Simp_Hygiene.available)
 
-  /* Each fix was checked alone, so the edits of one lemma combine only if their ranges are
-     disjoint; otherwise the first fix wins. An edit may reach past its lemma, like a deleted line. */
+  /* Each fix was checked alone, so a run writes one per lemma. An edit may reach past its lemma,
+     like a deleted line. */
   def lemma_fix(findings: List[Finding]): (Text.Range, String) = {
-    val lemma = findings.head.lemma
-    val edits = findings.flatMap(_.edit).distinct.sortBy(_._1.start)
-    val ranges = edits.map(_._1)
-    val disjoint = ranges.zip(ranges.drop(1)).forall({ case (first, second) => first.stop <= second.start })
-    if (findings.forall(_.edit.isDefined) && disjoint) {
-      val range = Text.Range(ranges.head.start min lemma.start, ranges.last.stop max lemma.stop)
-      range -> Lemma.edit(range.substring(lemma.text), range.start, edits)
+    val finding = findings.head
+    val lemma = finding.lemma
+    finding.edit match {
+      case Some((edit, text)) =>
+        val range = Text.Range(edit.start min lemma.start, edit.stop max lemma.stop)
+        range -> Lemma.edit(range.substring(lemma.text), range.start, List(edit -> text))
+      case None => Text.Range(lemma.start, lemma.stop) -> finding.fix.get
     }
-    else Text.Range(lemma.start, lemma.stop) -> findings.head.fix.get
   }
 
   /* The prover reads Unicode characters as symbols like \<epsilon>, so its offsets are not the
@@ -99,7 +98,7 @@ object Tool {
           edited.substring(0, place.start).nn + replacement + edited.substring(place.stop)
         }
       File.write(path, fixed)
-      progress.echo("Fixed " + lemmas.length + " lemmas (" + theory_findings.length + " findings) in " + path.implode)
+      progress.echo("Fixed " + lemmas.length + " of " + theory_findings.length + " findings in " + path.implode)
     }
 
   val linter_tool: Isabelle_Tool =

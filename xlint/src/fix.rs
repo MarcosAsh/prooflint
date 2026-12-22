@@ -1,5 +1,5 @@
-//! Write fixes into a file. Each fix was checked alone, so one declaration takes the fixes of one
-//! lint only, and overlapping edits are refused.
+//! Write fixes into a file. Each fix was checked alone, so a run writes one fix per
+//! declaration, and overlapping edits are refused.
 
 use crate::lint::Finding;
 use crate::protocol::Edit;
@@ -14,8 +14,8 @@ pub fn disjoint(findings: &[Finding]) -> (Vec<Edit>, usize) {
                 .iter()
                 .any(|d| e.range.start < d.range.stop && d.range.start < e.range.stop)
         };
-        let other_lint = |f: &&Finding| f.decl == finding.decl && f.lint != finding.lint;
-        if !finding.edits.iter().any(clash) && !fixed.iter().any(other_lint) {
+        let same_decl = |f: &&Finding| !f.decl.is_empty() && f.decl == finding.decl;
+        if !finding.edits.iter().any(clash) && !fixed.iter().any(same_decl) {
             edits.extend(finding.edits.iter().cloned());
             fixed.push(finding);
         }

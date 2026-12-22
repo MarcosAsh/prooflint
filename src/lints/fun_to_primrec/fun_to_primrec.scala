@@ -88,6 +88,7 @@ object Fun_To_Primrec extends Lint {
         val as_primrec = Definitions.compared(answer, 1)
         val why =
           if (edits.isEmpty) Some("its options")
+          else if (answer.get("ok1").contains("timeout")) Some("`primrec` did not finish in time")
           else as_primrec.fold(Some("not primitive recursive"): Option[String])(obstacle(lemma, _))
         why match {
           case None => timed(lemma, answer, answers, options)

@@ -274,7 +274,7 @@ fn a_list_goes_with_its_brackets_once_every_item_goes() {
 }
 
 #[test]
-fn fixes_of_two_lints_do_not_combine_in_one_declaration() {
+fn a_run_writes_one_fix_per_declaration() {
     let finding = |lint: &str, decl: &str, start: usize| xlint::lint::Finding {
         lint: lint.to_string(),
         decl: decl.to_string(),
@@ -296,5 +296,5 @@ fn fixes_of_two_lints_do_not_combine_in_one_declaration() {
     ];
     let (edits, fixed) = fix::disjoint(&findings);
     let starts: Vec<usize> = edits.iter().map(|e| e.range.start).collect();
-    assert_eq!((starts, fixed), (vec![0, 10, 15], 3));
+    assert_eq!((starts, fixed), (vec![0, 10], 2));
 }

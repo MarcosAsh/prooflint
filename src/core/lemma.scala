@@ -74,15 +74,18 @@ sealed case class Lemma(theory: Document.Node.Name, text: String, lines: Line.Do
      edit of it, with a name. */
   def named(edited: String): String = {
     /* `private` and `qualified` come before the command's name. */
-    val body = cmds.head.tokens.dropWhile(!_.is(cmds.head.name)).drop(1)
+    val after = cmds.head.tokens.dropWhile(!_.is(cmds.head.name)).drop(1)
+    /* document tags, as in `theorem%important` */
+    val body = Iterator.iterate(after)(_.drop(2)).dropWhile(_.headOption.exists(_.is("%"))).next()
     val rest = if (body.headOption.exists(_.is("("))) Syntax.take_group(body, "(", ")")._2 else body
     rest match {
-      case n :: t :: _ if !n.is("[") && (t.is(":") || t.is("[")) => edited
+      case n :: t :: _ if !n.is("[") && !Lemma.elements.exists(n.is) && (t.is(":") || t.is("[")) => edited
       case t :: _ =>
         val at = t.range.start - start
         val attributes = t.is("[")
         /* Without its attributes the edit is `lemma : A`, which must still fail. */
         if (attributes && !edited.startsWith("[", at)) edited
+        else if (!edited.startsWith(source.substring(0, at).nn)) edited
         else edited.substring(0, at).nn + "linter_result" + (if (attributes) " " else ": ") + edited.substring(at)
       case Nil => edited
     }
@@ -217,6 +220,10 @@ sealed case class Lemma(theory: Document.Node.Name, text: String, lines: Line.Do
 
 
 object Lemma {
+  /* What can follow `lemma` in place of a name. */
+  val elements: Set[String] =
+    Set("fixes", "constrains", "assumes", "defines", "notes", "includes", "shows", "obtains")
+
   /* In an interactive PIDE session a lemma with `sorry` or `\<proof>` closes without a real proof. */
   val cheats: Set[String] = Set("sorry", "\\<proof>", "oops")
 

@@ -40,12 +40,12 @@ object History {
       if (git) {
         run("git log -1 --format=@%ct && git -c core.quotePath=false log --reverse --no-merges --no-renames --format=@%ct --name-only -- ':(top)*.thy'")
       }
-      else run("hg log -r '::. and not merge()' -T '@{date|hgdate}\\n{files % \"{file}\\n\"}'")
+      else run("hg log -r . -T '@{date|hgdate}\\n' && hg log -r '::. and not merge()' -T '@{date|hgdate}\\n{files % \"{file}\\n\"}'")
 
     val top = new JFile(root.check.out).getCanonicalFile.nn
     val commits = parse(log.check.out_lines)
       .map({ case (time, files) => time -> files.map(file => new JFile(top, file).getPath.nn) })
-    val start = commits.map(_._1).maxOption.getOrElse(0L) - years * year
+    val start = commits.headOption.map(_._1).getOrElse(0L) - years * year
     History(for ((time, files) <- commits if time >= start && files.nonEmpty) yield files, years)
   }
 

@@ -68,12 +68,15 @@ fun compare_run limit st st_a (i, text) =
   in
     (case res of
       Exn.Res st_b =>
-        if not (null (subtract (op =) (new_oracles st st_a) (new_oracles st st_b)))
-        then [("ok" ^ k, "fails"), time, ("message" ^ k, "the edit adds oracles")]
-        else let val (differ, reordered) = changed st st_a st_b in
-          [("ok" ^ k, "closes"), time, ("missing" ^ k, space_implode " " (missing st_a st_b)),
-           ("differ" ^ k, space_implode " " differ), ("reordered" ^ k, space_implode " " reordered)]
-        end
+        (case #1 (timed limit (fn () =>
+            subtract (op =) (new_oracles st st_a) (new_oracles st st_b))) of
+          Exn.Res [] =>
+            let val (differ, reordered) = changed st st_a st_b in
+              [("ok" ^ k, "closes"), time, ("missing" ^ k, space_implode " " (missing st_a st_b)),
+               ("differ" ^ k, space_implode " " differ), ("reordered" ^ k, space_implode " " reordered)]
+            end
+        | Exn.Res _ => [("ok" ^ k, "fails"), time, ("message" ^ k, "the edit adds oracles")]
+        | res => [("ok" ^ k, verdict res), time, ("message" ^ k, "the edit's oracles are unknown")])
     | Exn.Exn exn => [("ok" ^ k, verdict res), time, ("message" ^ k, Runtime.exn_message exn)])
   end;
 
@@ -82,7 +85,7 @@ val _ =
   register "linter_names" (fn limit => fn a :: bs => fn st =>
     let val (res, t) = timed limit (run_state st a) in
       (case res of
-        Exn.Res st_a => ("closes", times t @ maps (compare_run limit st st_a) (map_index (apfst (curry op + 1)) bs))
+        Exn.Res st_a => ("closes", ("oracles", "checked") :: times t @ maps (compare_run limit st st_a) (map_index (apfst (curry op + 1)) bs))
       | Exn.Exn _ => (verdict res, times t))
     end);
 

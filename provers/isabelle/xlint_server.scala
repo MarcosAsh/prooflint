@@ -149,7 +149,7 @@ object Xlint_Server {
 
     def finding(name: String, line: Int, message: String, edits: List[(Text.Range, String)],
         lemma: Option[Lemma] = None): JSON.T =
-      JSON.Object("lint" -> name, "decl" -> lemma.flatMap(l => decls.find(_._2.start == l.start)).map(_._1)
+      JSON.Object("lint" -> name, "decl" -> lemma.map(l => decls.find(_._2.start == l.start).map(_._1).getOrElse(l.key))
           .getOrElse(snapshot.node_name.theory), "line" -> line, "message" -> message,
         "edits" -> edits.map({ case (range, text) =>
           JSON.Object("range" -> offsets.range(range), "text" -> text) }))

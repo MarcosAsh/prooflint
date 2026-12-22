@@ -94,6 +94,10 @@ object Parent {
         (time, cache + (session -> time))
       }.getOrElse(apply(session).getOrElse(Map.empty).values.sum)
 
+    /* An interrupted build leaves an empty log. */
+    def built(session: String): Boolean =
+      apply(session).exists(log => log.nonEmpty || elapsed(session) > 0)
+
     /* The theory files in a session's heap: what it and its ancestors checked. */
     def heap(session: String): Set[String] =
       heaps.value.getOrElse(session, {
@@ -154,7 +158,10 @@ object Parent {
 
       val foreign = log.filter({ case (file, _) => !homes(file).contains(session) })
       val savings =
-        for (candidate <- candidates(structure, distribution, session) if logs(candidate).isDefined) yield {
+        for {
+          candidate <- candidates(structure, distribution, session)
+          if structure.build_requirements(List(candidate)).filterNot(ancestors).forall(logs.built)
+        } yield {
           val heap = logs.heap(candidate)
           candidate -> foreign.iterator.collect({ case (file, seconds) if heap(file) => seconds }).sum
         }

@@ -217,8 +217,9 @@ object Simp_Scope extends Lint {
         case None => Right(None)
         case Some(edits) =>
           val runs = options.int("simp_scope_runs")
-          val question = Pide.Question(lemma.key + ":time", lemma.theory, lemma.before.command, "linter_runs",
-            List(runs.toString, lemma.source, lemma.replace_all(edits)), Time.ms(budget.ms * 2 * runs),
+          val edited = lemma.replace_all(edits)
+          val question = Pide.Question(lemma.key + ":time:" + SHA1.digest(edited), lemma.theory, lemma.before.command, "linter_runs",
+            List(runs.toString, lemma.source, edited), Time.ms(budget.ms * 2 * runs),
             serial = true)
           answers.get(question.key) match {
             case None => Left(List(question))
@@ -296,7 +297,7 @@ object Simp_Scope extends Lint {
   }
 
   private def rerun(lemma: Lemma, what: String, text: String, timeout: Time): Pide.Question =
-    Pide.Question(lemma.key + ":" + what, lemma.theory, lemma.before.command, "linter_run",
+    Pide.Question(lemma.key + ":" + what + ":" + SHA1.digest(text), lemma.theory, lemma.before.command, "linter_run",
       List(text, lemma.named(lemma.source)), timeout)
 
 
