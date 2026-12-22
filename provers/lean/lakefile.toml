@@ -1,6 +1,10 @@
 name = "xlint_lean"
 defaultTargets = ["xlint-lean"]
 
+[[lean_lib]]
+name = "Xlint"
+globs = ["Xlint.+"]
+
 [[lean_exe]]
 name = "xlint-lean"
 root = "Main"
