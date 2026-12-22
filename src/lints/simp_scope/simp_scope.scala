@@ -115,7 +115,7 @@ object Simp_Scope extends Lint {
   def check(lemma: Lemma, answers: Pide.Answers, options: Options): Result = {
     val lemma_notes = notes(lemma).map(_._1)
     val lemma_uses = uses(lemma)
-    val original = rerun(lemma, "original", lemma.source, Time.seconds(options.real("linter_timeout")))
+    val original = rerun(lemma, "original", lemma.named(lemma.source), Time.seconds(options.real("linter_timeout")))
 
     if (lemma_notes.isEmpty && lemma_uses.isEmpty) Right(None)
     else {
@@ -203,7 +203,7 @@ object Simp_Scope extends Lint {
       candidates match {
         case Nil => Right(None)
         case (edits, i) :: rest =>
-          val question = rerun(lemma, "edit" + i, lemma.replace_all(edits), budget)
+          val question = rerun(lemma, "edit" + i, lemma.named(lemma.replace_all(edits)), budget)
           answers.get(question.key) match {
             case None => Left(List(question))
             case Some(answer) if answer.closes => Right(Some(edits))
@@ -277,7 +277,7 @@ object Simp_Scope extends Lint {
   /* The lemma after `declare a[simp del]`. Over a minute counts as needing it, as it may loop. */
   private def undeclared(note: Simp_Note, lemma: Lemma, options: Options): Pide.Question = {
     val off = note.name.map(List(_)).getOrElse(note.facts).map(_ + "[simp del]").mkString(" ")
-    rerun(lemma, "declare:" + note.cmd.offset, "declare " + off + "\n" + lemma.source,
+    rerun(lemma, "declare:" + note.cmd.offset, "declare " + off + "\n" + lemma.named(lemma.source),
       Time.seconds(options.real("linter_timeout") min 60))
   }
 
@@ -296,7 +296,8 @@ object Simp_Scope extends Lint {
   }
 
   private def rerun(lemma: Lemma, what: String, text: String, timeout: Time): Pide.Question =
-    Pide.Question(lemma.key + ":" + what, lemma.theory, lemma.before.command, "linter_run", List(text), timeout)
+    Pide.Question(lemma.key + ":" + what, lemma.theory, lemma.before.command, "linter_run",
+      List(text, lemma.named(lemma.source)), timeout)
 
 
   /* lint interface */

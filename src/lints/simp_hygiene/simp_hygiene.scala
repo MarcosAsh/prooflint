@@ -36,25 +36,9 @@ object Simp_Hygiene extends Lint {
     procs: Map[String, Proc], intros: Map[String, Intro])
 
 
-  /* An unnamed result is not kept, so the run names it. */
-  val result_name = "linter_rule_stats_result"
-
-  def named_source(lemma: Lemma): String = {
-    val body = lemma.cmds.head.body
-    val rest = if (body.headOption.exists(_.is("("))) Syntax.take_group(body, "(", ")")._2 else body
-    rest match {
-      case n :: t :: _ if n.token.is_ident && (t.is(":") || t.is("[")) => lemma.source
-      case t :: _ =>
-        val at = t.range.start - lemma.start
-        val name = if (t.is("[")) result_name + " " else result_name + ": "
-        lemma.source.substring(0, at).nn + name + lemma.source.substring(at)
-      case Nil => lemma.source
-    }
-  }
-
   def question(lemma: Lemma, options: Options): Pide.Question =
     Pide.Question(lemma.key + ":rule_stats", lemma.theory, lemma.before.command, "linter_rule_stats",
-      List(named_source(lemma)), Time.seconds(options.real("linter_timeout")))
+      List(lemma.named(lemma.source)), Time.seconds(options.real("linter_timeout")))
 
 
   /* answers: lines of tab-separated fields, as ml/linter_rule_stats.ML writes them */

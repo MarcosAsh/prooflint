@@ -266,6 +266,9 @@ object Pide {
             val keep =
               space_explode('\t', line) match {
                 case _ if following == null && !whole => false
+                /* From a linter that did not check edits for oracles. */
+                case `lint` :: "linter_run" :: _ :: _ :: "closes" :: props
+                if !props.contains("oracles=checked") => false
                 case `lint` :: _ :: key :: _ :: verdict :: props =>
                   if (!lost(verdict)) answers += (key -> Answer(verdict, props.flatMap(Properties.Eq.unapply)))
                   !lost(verdict)

@@ -208,6 +208,37 @@ fn isabelle_offsets_are_bytes_of_a_file_with_raw_and_escaped_symbols() {
     );
 }
 
+#[test]
+fn isabelle_rejects_edits_that_add_an_oracle() {
+    let Some((mut prover, loaded, _)) = server("test", "Oracles.thy") else {
+        return;
+    };
+    let found = findings(&mut prover, &Unused, &loaded, &options());
+    assert_eq!(names(&loaded, &found), ["o2", "o3"]);
+
+    let decl = |name: &str| loaded.decls.iter().find(|d| d.name == name).unwrap();
+    let by_simp = |name: &str| Question {
+        key: name.to_string(),
+        decl: decl(name).key.clone(),
+        ask: Ask::Run {
+            edits: vec![Edit {
+                range: decl(name).steps[0].range,
+                text: "simp".to_string(),
+            }],
+        },
+        timeout_ms: 60_000,
+        runs: 2,
+        serial: false,
+    };
+    let answers = prover.ask(&[by_simp("o4"), by_simp("o5")]).unwrap();
+    assert!(!answers[0].closes());
+    assert!(
+        answers[0].message.contains("holds_by_evaluation"),
+        "{answers:?}"
+    );
+    assert!(answers[1].closes(), "{answers:?}");
+}
+
 /// Checks the suggestion, not its timing, which a loaded machine upsets.
 #[test]
 fn isabelle_suggests_simp_only_with_the_rules_a_slow_simp_used() {

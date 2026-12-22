@@ -70,6 +70,24 @@ sealed case class Lemma(theory: Document.Node.Name, text: String, lines: Line.Do
 
   def replace_all(edits: List[(Text.Range, String)]): String = Lemma.edit(source, start, edits)
 
+  /* Isabelle keeps no unnamed result, so a check of the result runs the text, this lemma's or an
+     edit of it, with a name. */
+  def named(edited: String): String = {
+    /* `private` and `qualified` come before the command's name. */
+    val body = cmds.head.tokens.dropWhile(!_.is(cmds.head.name)).drop(1)
+    val rest = if (body.headOption.exists(_.is("("))) Syntax.take_group(body, "(", ")")._2 else body
+    rest match {
+      case n :: t :: _ if !n.is("[") && (t.is(":") || t.is("[")) => edited
+      case t :: _ =>
+        val at = t.range.start - start
+        val attributes = t.is("[")
+        /* Without its attributes the edit is `lemma : A`, which must still fail. */
+        if (attributes && !edited.startsWith("[", at)) edited
+        else edited.substring(0, at).nn + "linter_result" + (if (attributes) " " else ": ") + edited.substring(at)
+      case Nil => edited
+    }
+  }
+
   private lazy val lists = pieces.groupBy(_.whole)
 
   /* A deleted `have` can contain other deletions. */

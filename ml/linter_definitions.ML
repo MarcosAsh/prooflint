@@ -68,7 +68,9 @@ fun compare_run limit st st_a (i, text) =
   in
     (case res of
       Exn.Res st_b =>
-        let val (differ, reordered) = changed st st_a st_b in
+        if not (null (subtract (op =) (new_oracles st st_a) (new_oracles st st_b)))
+        then [("ok" ^ k, "fails"), time, ("message" ^ k, "the edit adds oracles")]
+        else let val (differ, reordered) = changed st st_a st_b in
           [("ok" ^ k, "closes"), time, ("missing" ^ k, space_implode " " (missing st_a st_b)),
            ("differ" ^ k, space_implode " " differ), ("reordered" ^ k, space_implode " " reordered)]
         end

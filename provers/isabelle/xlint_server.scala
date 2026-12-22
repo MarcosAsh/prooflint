@@ -147,8 +147,10 @@ object Xlint_Server {
       cmds.map(cmd => JSON.Object("kind" -> cmd.name, "text" -> offsets.source(cmd.range),
         "range" -> offsets.range(cmd.range), "ms" -> Diagnostic_Commands.time(snapshot, cmd).ms))
 
-    def finding(name: String, line: Int, message: String, edits: List[(Text.Range, String)]): JSON.T =
-      JSON.Object("lint" -> name, "decl" -> snapshot.node_name.theory, "line" -> line, "message" -> message,
+    def finding(name: String, line: Int, message: String, edits: List[(Text.Range, String)],
+        lemma: Option[Lemma] = None): JSON.T =
+      JSON.Object("lint" -> name, "decl" -> lemma.flatMap(l => decls.find(_._2.start == l.start)).map(_._1)
+          .getOrElse(snapshot.node_name.theory), "line" -> line, "message" -> message,
         "edits" -> edits.map({ case (range, text) =>
           JSON.Object("range" -> offsets.range(range), "text" -> text) }))
   }
@@ -197,7 +199,7 @@ object Xlint_Server {
           val lemma = found.lemma
           val edits = found.fix.toList.flatMap(text => Tool.changes(lemma.source, text, lemma.start))
           val prefix = if (name == "definitions") found.lint + ": " else ""
-          loaded.finding(name, found.line, prefix + found.message, edits)
+          loaded.finding(name, found.line, prefix + found.message, edits, Some(lemma))
         }
       }
     }
@@ -216,8 +218,8 @@ object Xlint_Server {
     def step: Step = lemma.steps.lift(get("step", JSON.int)).getOrElse(error("Unknown step"))
 
     /* Each run gets the time limit, so the overlay gets all of them. */
-    def repeated(function: String, at: Command, text: String): Plan = {
-      val args = List(runs.toString, run_ms.toString, text)
+    def repeated(function: String, at: Command, texts: String*): Plan = {
+      val args = List(runs.toString, run_ms.toString) ::: texts.toList
       val asked = Pide.Question(tag, lemma.theory, at, function, args, Time.ms(run_ms * runs), serial)
       Plan(key, serial, List(asked), answers => timed(key, answers(tag)))
     }
@@ -233,11 +235,12 @@ object Xlint_Server {
           }
         if (edits.exists({ case (range, _) => range.start < lemma.start || range.stop > lemma.stop }))
           Plan(key, serial, Nil, _ => answer(key, "fails", message = "edit outside the declaration"))
-        else repeated("linter_run_runs", lemma.before.command, lemma.replace_all(edits))
+        else repeated("linter_run_runs", lemma.before.command,
+          lemma.named(lemma.replace_all(edits)), lemma.named(lemma.source))
 
       case "stats" if Simp_Hygiene.available =>
         val q = Pide.Question(tag, lemma.theory, lemma.before.command, "linter_rule_stats",
-          List(Simp_Hygiene.named_source(lemma)), Time.ms(run_ms))
+          List(lemma.named(lemma.source)), Time.ms(run_ms))
         Plan(key, serial, List(q), answers => {
           val stats = Simp_Hygiene.stats(lemma, answers(tag)).filter(_.finished)
           val rules = stats.toList.flatMap(_.rules.toList).map({ case (name, rule) =>

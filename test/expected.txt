@@ -48,6 +48,16 @@ Example.thy:6: [faster_step]
 
 Example.thy:9: [faster_step]
 
+Oracles.thy:21: [unused] not needed:
+  fact `using val_def'` (line 22)
+time: N ms as written, N ms with the fix (medians, alone)
+
+Oracles.thy:25: [unused] not needed:
+  fact `using val_def'` (line 26)
+time: N ms as written, N ms with the fix (medians, alone)
+
+Oracles.thy:34: [faster_step]
+
 Simp_Only.thy:12: [faster_step]
 
 Simp_Only.thy:16: [faster_step]

@@ -10,10 +10,12 @@ open Linter_Query;
 
 (*linter_try_runs N RUN_MS M: `by M`, as repeat runs it; for xlint.*)
 val _ =
-  register "linter_try_runs" (fn _ => fn [n, run_ms, text] => fn st => repeat n run_ms (run_by st text));
+  register "linter_try_runs" (fn _ => fn [n, run_ms, text] => fn st =>
+    repeat n run_ms (run_by st text) (K (K I)));
 
-(*linter_run_runs N RUN_MS TEXT: the lemma text from the state before it, as repeat runs it.*)
+(*linter_run_runs N RUN_MS TEXT ORIGINAL: linter_run, as repeat runs it.*)
 val _ =
-  register "linter_run_runs" (fn _ => fn [n, run_ms, text] => fn st => repeat n run_ms (run_text st text));
+  register "linter_run_runs" (fn _ => fn [n, run_ms, text, original] => fn st =>
+    repeat n run_ms (run_state st text) (fn limit => check_edit limit st original text));
 
 end;

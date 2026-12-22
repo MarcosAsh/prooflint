@@ -113,7 +113,7 @@ object Unused extends Lint {
   /* The lemma with pieces deleted, re-run from the state before it. */
   private def rerun(lemma: Lemma, key: String, pieces: List[Piece], timeout: Time): Pide.Question =
     Pide.Question(lemma.key + ":" + key, lemma.theory, lemma.before.command, "linter_run",
-      List(lemma.without(pieces)), timeout)
+      List(lemma.named(lemma.without(pieces)), lemma.named(lemma.source)), timeout)
 
 
   /* lint interface */

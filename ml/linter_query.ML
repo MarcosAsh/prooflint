@@ -71,6 +71,43 @@ fun run_text st0 text () = ignore (run_state st0 text ());
 fun median xs = nth (sort int_ord xs) (length xs div 2);
 
 
+(* oracles *)
+
+(*A theorem alone does not keep its theory alive, so it gets one that contains it.*)
+fun oracle_names thy thms =
+  Thm_Deps.all_oracles (map (Thm.transfer thy) thms) |> map (fn ((name, _), _) => name) |> sort_distinct string_ord;
+
+fun new_facts st0 st =
+  let
+    fun global_facts s = Global_Theory.facts_of (Toplevel.theory_of s);
+    fun local_facts s = Proof_Context.facts_of (Toplevel.context_of s);
+    fun added f = Facts.dest_static false [f st0] (f st);
+  in maps #2 (added global_facts @ added local_facts) end;
+
+fun new_oracles st0 st = oracle_names (Toplevel.theory_of st) (new_facts st0 st);
+
+(*Fails without a new fact, as its oracles would go unseen.*)
+fun result_oracles st0 run () =
+  let val st = run () in
+    if null (new_facts st0 st) then error "No named result to check for oracles" else new_oracles st0 st
+  end;
+
+(*An edited text that ran to st. The original only runs if the edit's result has an oracle.*)
+fun check_edit limit st0 original text st (result as (_, props)) =
+  if text = original then result
+  else
+    (case timed limit (result_oracles st0 (K st)) of
+      (Exn.Res [], _) => result
+    | (Exn.Res names, _) =>
+        (case #1 (timed limit (result_oracles st0 (run_state st0 original))) of
+          Exn.Res old =>
+            (case subtract (op =) old names of
+              [] => result
+            | new => ("fails", ("message", "the edit adds oracles: " ^ space_implode " " new) :: props))
+        | res => (verdict res, ("message", "the original's oracles are unknown") :: props))
+    | (res, _) => (verdict res, props @ failure res));
+
+
 (* subgoals *)
 
 fun apply_text text state =
@@ -198,18 +235,21 @@ fun register name check =
           in output instance verdict props end}
     | _ => NONE);
 
-(*N runs of f, each within RUN_MS, up to the first that does not close; runs is every run's ms.
-  The overlay's own limit only guards all runs together.*)
-fun repeat n run_ms f =
+(*N runs of f, each within RUN_MS, up to the first that does not close; the last goes to check.
+  runs is every run's ms. The overlay's own limit only guards all runs together.*)
+fun repeat n run_ms f check =
   let
     val limit = Time.fromMilliseconds (the (Int.fromString run_ms));
     fun runs ms = ("runs", space_implode "," (map string_of_int (rev ms)));
-    fun go 0 ms = ("closes", [runs ms])
-      | go k ms =
-          let
-            val (res, t) = timed limit f;
-            val ms' = Time.toMilliseconds (#elapsed t) :: ms;
-          in if verdict res = "closes" then go (k - 1) ms' else (verdict res, runs ms' :: failure res) end;
+    fun go k ms =
+      let
+        val (res, t) = timed limit f;
+        val ms' = Time.toMilliseconds (#elapsed t) :: ms;
+      in
+        (case res of
+          Exn.Res x => if k > 1 then go (k - 1) ms' else check limit x ("closes", [runs ms'])
+        | _ => (verdict res, runs ms' :: failure res))
+      end;
   in go (the (Int.fromString n)) [] end;
 
 
@@ -246,10 +286,15 @@ val _ =
         end;
     in ("closes", maps medians (map_index I methods)) end);
 
-(*linter_run TEXT: an edited copy of the lemma, from the state before it.*)
+(*linter_run TEXT ORIGINAL: an edited copy of the lemma, from the state before it. It fails if it
+  depends on an oracle that the original does not.*)
 val _ =
-  register "linter_run" (fn limit => fn [text] => fn st =>
-    let val (res, t) = timed limit (run_text st text) in (verdict res, times t @ failure res) end);
+  register "linter_run" (fn limit => fn [text, original] => fn st =>
+    let val (res, t) = timed limit (run_state st text) in
+      (case res of
+        Exn.Res st' => check_edit limit st original text st' ("closes", ("oracles", "checked") :: times t)
+      | _ => (verdict res, times t @ failure res))
+    end);
 
 (*linter_subgoals M C...: `apply M`, then each C on each subgoal alone; subI is the index of the
   fastest C and msI its time, for the subgoals some C closes.*)

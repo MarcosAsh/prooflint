@@ -155,12 +155,23 @@ object Faster_Step extends Lint {
     val timings =
       (winner.toList ::: try0_proof.toList).distinct.map(timing(lemma, step, "time:", _, original, options)) :::
         exhaustive_winner.toList.map(timing(lemma, step, "exhaustive:time:", _, original, options))
+    val whole = winner.map(edited(lemma, step, _, options))
 
-    timings.filterNot(question => answers.contains(question.key)) match {
-      case Nil => Right(winner.flatMap(method => faster(method, answers(key(lemma, step, "time:" + method)), options)))
+    (timings ::: whole.toList).filterNot(question => answers.contains(question.key)) match {
+      case Nil =>
+        Right(winner.filter(_ => whole.forall(question => answers(question.key).closes))
+          .flatMap(method => faster(method, answers(key(lemma, step, "time:" + method)), options)))
       case missing => Left(missing)
     }
   }
+
+  private def edit(step: Step, method: String): (Text.Range, String) = step.cmd.range -> ("by " + method)
+
+  /* The whole lemma with the step's edit, which also checks it for new oracles. */
+  private def edited(lemma: Lemma, step: Step, method: String, options: Options): Pide.Question =
+    Pide.Question(key(lemma, step, "check:" + method), lemma.theory, lemma.before.command, "linter_run",
+      List(lemma.named(lemma.replace_all(List(edit(step, method)))), lemma.named(lemma.source)),
+      Time.seconds(options.real("linter_timeout")))
 
   /* Each run gets twice the original's time. */
   private def timing(lemma: Lemma, step: Step, mark: String, method: String, original: Pide.Answer,
@@ -275,7 +286,8 @@ object Faster_Step extends Lint {
     } yield {
       val message = "`by " + faster.method + "` takes " + faster.medians.after + " ms instead of " +
         faster.medians.before + " ms for `by " + step.methods + "`"
-      val edit = step.cmd.range -> ("by " + faster.method)
-      Finding(name, lemma, lemma.line(step.cmd.range.start), message, Some(lemma.replace_all(List(edit))), Some(edit))
+      val change = edit(step, faster.method)
+      Finding(name, lemma, lemma.line(step.cmd.range.start), message, Some(lemma.replace_all(List(change))),
+        Some(change))
     }
 }
