@@ -1,25 +1,26 @@
-//! Write fixes into a file. Each fix was checked alone, so the fixes of one declaration go in
-//! together only as the lint combined them, and overlapping edits are refused.
+//! Write fixes into a file. Each fix was checked alone, so one declaration takes the fixes of one
+//! lint only, and overlapping edits are refused.
 
 use crate::lint::Finding;
 use crate::protocol::Edit;
 
-/// The edits of the findings whose fixes touch no earlier finding's, and how many those are.
+/// The edits of the findings whose fixes go with every earlier one, and how many those are.
 pub fn disjoint(findings: &[Finding]) -> (Vec<Edit>, usize) {
     let mut edits: Vec<Edit> = Vec::new();
-    let mut fixed = 0;
+    let mut fixed: Vec<&Finding> = Vec::new();
     for finding in findings.iter().filter(|f| !f.edits.is_empty()) {
         let clash = |e: &Edit| {
             edits
                 .iter()
                 .any(|d| e.range.start < d.range.stop && d.range.start < e.range.stop)
         };
-        if !finding.edits.iter().any(clash) {
+        let other_lint = |f: &&Finding| f.decl == finding.decl && f.lint != finding.lint;
+        if !finding.edits.iter().any(clash) && !fixed.iter().any(other_lint) {
             edits.extend(finding.edits.iter().cloned());
-            fixed += 1;
+            fixed.push(finding);
         }
     }
-    (edits, fixed)
+    (edits, fixed.len())
 }
 
 pub fn apply(text: &str, edits: &[Edit]) -> Result<String, String> {

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use xlint::lint::{Lint, Options};
 use xlint::lints::unused::Unused;
-use xlint::protocol::{Answer, Ask, Decl, File, Hello, Piece, Question, Range};
+use xlint::protocol::{Answer, Ask, Decl, Edit, File, Hello, Piece, Question, Range};
 use xlint::prover::{Prover, Result};
 use xlint::{fix, rounds};
 
@@ -271,4 +271,30 @@ fn a_list_goes_with_its_brackets_once_every_item_goes() {
         fix::apply(source, &edits).unwrap(),
         "theorem t : g := by simp [b]"
     );
+}
+
+#[test]
+fn fixes_of_two_lints_do_not_combine_in_one_declaration() {
+    let finding = |lint: &str, decl: &str, start: usize| xlint::lint::Finding {
+        lint: lint.to_string(),
+        decl: decl.to_string(),
+        line: 1,
+        message: String::new(),
+        edits: vec![Edit {
+            range: Range {
+                start,
+                stop: start + 1,
+            },
+            text: String::new(),
+        }],
+    };
+    let findings = [
+        finding("unused", "a", 0),
+        finding("faster_step", "a", 5),
+        finding("faster_step", "b", 10),
+        finding("faster_step", "b", 15),
+    ];
+    let (edits, fixed) = fix::disjoint(&findings);
+    let starts: Vec<usize> = edits.iter().map(|e| e.range.start).collect();
+    assert_eq!((starts, fixed), (vec![0, 10, 15], 3));
 }
