@@ -17,7 +17,8 @@ object Parent {
     foreign: Double,
     saved: Double,
     redundant: List[String],
-    new_heap: Boolean)
+    new_heap: Boolean,
+    costs: Option[(History.Cost, History.Cost)] = None)   /* over the history, now and with the parent */
 
 
   /* The stored command time of one session, summed per theory file. */
@@ -74,6 +75,16 @@ object Parent {
         heaps.change(_ + (session -> files))
         files
       })
+
+    private val absolute = Synchronized(Map.empty[String, String])
+
+    /* The same files under the names that a repository's history gives. */
+    def sources(session: String): Set[String] =
+      heap(session).filter(_.nonEmpty).map(file =>
+        absolute.change_result { cache =>
+          val path = cache.getOrElse(file, Path.explode(file).expand.canonical_file.getPath.nn)
+          (path, cache + (file -> path))
+        })
   }
 
 
@@ -97,9 +108,21 @@ object Parent {
     distribution: List[String],
     logs: Logs,
     homes: Homes,
-    session: String
+    session: String,
+    history: Option[History] = None
   ): Option[Suggestion] =
     for (log <- logs(session)) yield {
+      val ancestors = structure.build_requirements(List(session)).toSet
+      def stored(name: String): Double = logs(name).getOrElse(Map.empty).values.sum
+
+      def cost(history: History, candidate: String, saved: Double): History.Cost = {
+        val added =
+          if (candidate.isEmpty) Nil
+          else structure.build_requirements(List(candidate)).filterNot(ancestors)
+        history.cost(stored(session) - saved, logs.sources(session),
+          added.map(name => History.Added(stored(name), logs.sources(name))))
+      }
+
       val foreign = log.filter({ case (file, _) => !homes(file).contains(session) })
       val savings =
         for (candidate <- candidates(structure, distribution, session) if logs(candidate).isDefined) yield {
@@ -108,13 +131,21 @@ object Parent {
         }
       /* On a tie, the smaller heap wins. */
       val size = (candidate: String) => structure.build_requirements(List(candidate)).length
+      val useful = savings.filter(_._2 > 0)
       val (parent, saved) =
-        savings.filter(_._2 > 0).maxByOption({ case (candidate, seconds) => (seconds, -size(candidate)) })
-          .getOrElse(("", 0.0))
+        (history match {
+          case None => useful.maxByOption({ case (candidate, seconds) => (seconds, -size(candidate)) })
+          case Some(past) =>
+            val current = cost(past, "", 0.0)
+            useful.map(option => option -> cost(past, option._1, option._2))
+              .filter({ case (_, next) => next.rebuilds > 0 && next.total < current.total })
+              .minByOption({ case ((candidate, _), next) => (next.total, size(candidate)) }).map(_._1)
+        }).getOrElse(("", 0.0))
       val chain = if (parent.isEmpty) Set.empty[String] else structure.build_requirements(List(parent)).toSet
       Suggestion(session, parent, log.values.sum, foreign.values.sum, saved,
         structure(session).imports.filter(chain),
-        parent.nonEmpty && structure.build_graph.imm_succs(parent).isEmpty)
+        parent.nonEmpty && structure.build_graph.imm_succs(parent).isEmpty,
+        history.map(past => (cost(past, "", 0.0), cost(past, parent, saved))))
     }
 
 
@@ -146,6 +177,10 @@ object Parent {
       if (suggestion.redundant.nonEmpty) {
         progress.echo("  now ancestors, may leave `sessions`: " + commas(suggestion.redundant))
       }
+      for ((now, next) <- suggestion.costs) {
+        progress.echo("  " + secs(next.yearly) + " a year instead of " + secs(now.yearly) + ", after " +
+          secs(next.first) + " to build the new heaps")
+      }
       if (suggestion.new_heap) progress.echo("  " + suggestion.parent + " will store a heap")
     }
     val stored = suggestions.map(_.stored).sum
@@ -161,8 +196,10 @@ object Parent {
     val lines =
       for (suggestion <- suggestions)
       yield List(suggestion.session, structure(suggestion.session).parent.getOrElse(""), suggestion.parent,
-        suggestion.stored, suggestion.foreign, suggestion.saved, suggestion.new_heap).mkString("\t")
-    File.write(path, ("session\tparent\tnew_parent\tstored\tforeign\tsaved\tnew_heap" :: lines).mkString("", "\n", "\n"))
+        suggestion.stored, suggestion.foreign, suggestion.saved, suggestion.new_heap).mkString("\t") +
+        suggestion.costs.map({ case (now, next) => List("", now.yearly, next.first, next.yearly).mkString("\t") }).getOrElse("")
+    val history = if (suggestions.exists(_.costs.isDefined)) "\tyearly\tnew_first\tnew_yearly" else ""
+    File.write(path, ("session\tparent\tnew_parent\tstored\tforeign\tsaved\tnew_heap" + history :: lines).mkString("", "\n", "\n"))
   }
 
 
@@ -174,6 +211,8 @@ object Parent {
         var log_dir: Option[Path] = None
         var output: Option[Path] = None
         var min = 1.0
+        var years = 2.0
+        var repository: Option[Path] = None
         var options = Options.init()
 
         val getopts = Getopts("""
@@ -181,8 +220,10 @@ Usage: isabelle linter_parent [OPTIONS] [SESSIONS]
 
   Options are:
     -D DIR       include session directory and select its sessions
+    -H DIR       choose by the commits of the git or Mercurial repository at DIR
     -L DIR       read the log databases from DIR (default: the heap store)
     -O FILE      also write every session's suggestion to FILE (TSV)
+    -Y YEARS     how much of the history -H reads, up to its last commit (default: 2)
     -d DIR       include session directory
     -m SECONDS   show suggestions that save at least this much (default: 1)
     -o OPTION    override Isabelle system OPTION (via NAME=VAL or NAME)
@@ -192,16 +233,26 @@ Usage: isabelle linter_parent [OPTIONS] [SESSIONS]
   each took, and suggest the parent that saves the most time on theories of
   other sessions: a theory outside the parent heaps is checked again in each
   session that imports it. The new parent keeps every current ancestor and
-  does not import the session. Build with -o build_timing_threshold=0.01.
+  does not import the session.
+
+  With -H, assume that you rebuild the session after each commit that affects
+  it and build the new heaps yourself. Suggest the parent with the lowest cost
+  for the first build and one year, or none if the current parent costs less.
+  Leave -H out if something else keeps the heaps built.
+
+  Build with -o build_timing_threshold=0.01.
 """,
           "D:" -> (arg => select_dirs += Path.explode(arg)),
+          "H:" -> (arg => repository = Some(Path.explode(arg))),
           "L:" -> (arg => log_dir = Some(Path.explode(arg))),
           "O:" -> (arg => output = Some(Path.explode(arg))),
+          "Y:" -> (arg => years = Value.Double.parse(arg)),
           "d:" -> (arg => dirs += Path.explode(arg)),
           "m:" -> (arg => min = Value.Double.parse(arg)),
           "o:" -> (arg => options = options + arg))
 
         val more_args = getopts(args)
+        if (years <= 0) error("Bad number of years: " + years)
         val store = Store(options)
         val structure = Sessions.load_structure(options, dirs = (dirs ++ select_dirs).toList)
         val logs = new Logs(structure, store, log_dir)
@@ -213,7 +264,8 @@ Usage: isabelle linter_parent [OPTIONS] [SESSIONS]
 
         val homes = new Homes(structure)
         val distribution = structure.build_topological_order.filter(session => is_distribution(structure(session)))
-        val suggestions = names.flatMap(suggest(structure, distribution, logs, homes, _))
+        val history = repository.map(History.read(_, years))
+        val suggestions = names.flatMap(suggest(structure, distribution, logs, homes, _, history))
         report(structure, suggestions, min, new Console_Progress())
         output.foreach(write_tsv(_, structure, suggestions))
       })

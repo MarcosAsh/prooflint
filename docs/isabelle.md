@@ -85,3 +85,15 @@ The heap content of a session is what it and its ancestors checked, so a parent 
 database too. `-L DIR` reads the databases from a directory instead of the heap store, `-O FILE`
 writes every suggestion as TSV, and `-m SECONDS` hides the small ones (default 1 s). Each
 suggestion assumes the other sessions keep their parents.
+
+Those suggestions suit a build that already keeps the new parent's heap. A heap you build yourself
+is rebuilt whenever one of its theories changes, and `-H` counts that cost from the commits of a git
+or Mercurial repository:
+
+```bash
+isabelle linter_parent -d AFP -L LOGDIR -H AFP -m 100
+```
+
+It assumes that you rebuild the session after each commit that affects it, and suggests the parent
+with the lowest cost for the first build and one year. It suggests nothing if the current parent
+costs less. `-Y YEARS` sets how much of the history it reads (default 2).

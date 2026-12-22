@@ -23,6 +23,7 @@ sources = \
   src/collect/collect.scala \
   src/census/census.scala \
   src/retime/retime.scala \
+  src/parent/history.scala \
   src/parent/parent.scala \
   provers/isabelle/xlint_server.scala
 services = \
