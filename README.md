@@ -55,6 +55,7 @@ opam exec --switch rocq -- xlint -s provers/rocq/_build/default/main.exe FILE.v
 
 More in [docs/](docs): [Isabelle](docs/isabelle.md), [Lean](docs/lean.md), [Rocq](docs/rocq.md),
 [Mizar](docs/mizar.md).
+To change the code, start with [docs/contributing.md](docs/contributing.md).
 
 ## What it finds
 
