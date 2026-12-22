@@ -94,6 +94,7 @@ or Mercurial repository:
 isabelle linter_parent -d AFP -L LOGDIR -H AFP -m 100
 ```
 
-It assumes that you rebuild the session after each commit that affects it, and suggests the parent
-with the lowest cost for the first build and one year. It suggests nothing if the current parent
-costs less. `-Y YEARS` sets how much of the history it reads (default 2).
+It assumes that you rebuild the session after each commit that affects it, and estimates how long you
+wait for the first build and one year. The estimate shortens the logged build time by the share of
+command time that the new parent saves, and adds 10 s for each heap to store. It suggests nothing if
+the current parent's wait is shorter. `-Y YEARS` sets how much of the history it reads (default 2).

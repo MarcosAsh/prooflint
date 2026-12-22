@@ -22,7 +22,30 @@ object Parent {
 
 
   /* The stored command time of one session, summed per theory file. */
-  def read_log(store: Store, log_dir: Option[Path], session: String): Option[Map[String, Double]] = {
+  def read_log(store: Store, log_dir: Option[Path], session: String): Option[Map[String, Double]] =
+    with_log(store, log_dir, session) { db =>
+      val timings = Properties.uncompress(store.read_command_timings(db, session))
+      timings.groupMapReduce(props => Properties.get(props, Markup.FILE).getOrElse(""))(
+        Markup.Timing_Properties.Elapsed.get)(_ + _)
+    }
+
+  /* How long the session's build took, if the log has it. */
+  def read_elapsed(store: Store, log_dir: Option[Path], session: String): Option[Double] =
+    with_log(store, log_dir, session)(db =>
+      store.read_session_timing(db, session).ml_timing.elapsed.seconds).filter(_ > 0)
+
+
+  /* Every theory the session checked, also those whose commands were too quick to be stored. */
+  def read_sources(store: Store, log_dir: Option[Path], session: String): List[String] = {
+    val table = Store.private_data.Sources
+    with_log(store, log_dir, session)(_.execute_query_statement(
+      table.table.select(List(table.name), sql = table.where_equal(session)), List.from[String], _.string(table.name)))
+      .getOrElse(Nil).filter(_.endsWith(".thy"))
+  }
+
+  /* Runs body on the database of one session's last build, if there is one. */
+  private def with_log[A](store: Store, log_dir: Option[Path], session: String)(
+      body: SQL.Database => A): Option[A] = {
     val db =
       log_dir match {
         case Some(dir) =>
@@ -30,14 +53,8 @@ object Parent {
           if (path.is_file) Some(SQLite.open_database(path)) else None
         case None => store.try_open_database(session)
       }
-    db.map(opened =>
-      using(opened) { db =>
-        val timings = Properties.uncompress(store.read_command_timings(db, session))
-        timings.groupMapReduce(props => Properties.get(props, Markup.FILE).getOrElse(""))(
-          Markup.Timing_Properties.Elapsed.get)(_ + _)
-      })
+    db.map(opened => using(opened)(body))
   }
-
 
   /* The session whose directory holds a theory file. */
   final class Homes(structure: Sessions.Structure) {
@@ -68,6 +85,15 @@ object Parent {
         (log, cache + (session -> log))
       }
 
+    private val builds = Synchronized(Map.empty[String, Option[Double]])
+
+    /* Without a logged time, all commands one after another. */
+    def elapsed(session: String): Double =
+      builds.change_result { cache =>
+        val time = cache.getOrElse(session, read_elapsed(store, log_dir, session))
+        (time, cache + (session -> time))
+      }.getOrElse(apply(session).getOrElse(Map.empty).values.sum)
+
     /* The theory files in a session's heap: what it and its ancestors checked. */
     def heap(session: String): Set[String] =
       heaps.value.getOrElse(session, {
@@ -76,15 +102,16 @@ object Parent {
         files
       })
 
-    private val absolute = Synchronized(Map.empty[String, String])
+    private val checked = Synchronized(Map.empty[String, Set[String]])
 
-    /* The same files under the names that a repository's history gives. */
+    /* The theory files a session's build depends on, by absolute path as in a repository's history. */
     def sources(session: String): Set[String] =
-      heap(session).filter(_.nonEmpty).map(file =>
-        absolute.change_result { cache =>
-          val path = cache.getOrElse(file, Path.explode(file).expand.canonical_file.getPath.nn)
-          (path, cache + (file -> path))
-        })
+      structure.build_requirements(List(session)).flatMap(name =>
+        checked.change_result { cache =>
+          val files = cache.getOrElse(name,
+            read_sources(store, log_dir, name).map(Path.explode(_).expand.canonical_file.getPath.nn).toSet)
+          (files, cache + (name -> files))
+        }).toSet
   }
 
 
@@ -113,14 +140,16 @@ object Parent {
   ): Option[Suggestion] =
     for (log <- logs(session)) yield {
       val ancestors = structure.build_requirements(List(session)).toSet
-      def stored(name: String): Double = logs(name).getOrElse(Map.empty).values.sum
+      val stored = log.values.sum
 
+      /* Commands run in parallel, so the build gets shorter by the share of their time that is saved. */
       def cost(history: History, candidate: String, saved: Double): History.Cost = {
         val added =
           if (candidate.isEmpty) Nil
           else structure.build_requirements(List(candidate)).filterNot(ancestors)
-        history.cost(stored(session) - saved, logs.sources(session),
-          added.map(name => History.Added(stored(name), logs.sources(name))))
+        val left = if (stored > 0) 1 - saved / stored else 1.0
+        history.cost(History.start_seconds + logs.elapsed(session) * left, logs.sources(session),
+          added.map(name => History.Added(History.heap_seconds + logs.elapsed(name), logs.sources(name))))
       }
 
       val foreign = log.filter({ case (file, _) => !homes(file).contains(session) })
@@ -142,7 +171,7 @@ object Parent {
               .minByOption({ case ((candidate, _), next) => (next.total, size(candidate)) }).map(_._1)
         }).getOrElse(("", 0.0))
       val chain = if (parent.isEmpty) Set.empty[String] else structure.build_requirements(List(parent)).toSet
-      Suggestion(session, parent, log.values.sum, foreign.values.sum, saved,
+      Suggestion(session, parent, stored, foreign.values.sum, saved,
         structure(session).imports.filter(chain),
         parent.nonEmpty && structure.build_graph.imm_succs(parent).isEmpty,
         history.map(past => (cost(past, "", 0.0), cost(past, parent, saved))))
@@ -178,8 +207,8 @@ object Parent {
         progress.echo("  now ancestors, may leave `sessions`: " + commas(suggestion.redundant))
       }
       for ((now, next) <- suggestion.costs) {
-        progress.echo("  " + secs(next.yearly) + " a year instead of " + secs(now.yearly) + ", after " +
-          secs(next.first) + " to build the new heaps")
+        progress.echo("  " + secs(next.yearly) + " of builds a year instead of " + secs(now.yearly) +
+          ", after " + secs(next.first) + " for the new heaps")
       }
       if (suggestion.new_heap) progress.echo("  " + suggestion.parent + " will store a heap")
     }
@@ -236,8 +265,9 @@ Usage: isabelle linter_parent [OPTIONS] [SESSIONS]
   does not import the session.
 
   With -H, assume that you rebuild the session after each commit that affects
-  it and build the new heaps yourself. Suggest the parent with the lowest cost
-  for the first build and one year, or none if the current parent costs less.
+  it and build the new heaps yourself. Estimate how long you wait for the first
+  build and one year from the logged build times, and suggest the parent with
+  the shortest wait, or none if the current parent's is shorter.
   Leave -H out if something else keeps the heaps built.
 
   Build with -o build_timing_threshold=0.01.

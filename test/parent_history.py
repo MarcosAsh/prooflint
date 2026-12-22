@@ -3,10 +3,11 @@
 
 Usage: test/parent_history.py   (ISABELLE names the executable, default `isabelle`; HG adds Mercurial)
 
-The library gets a slow theory that the client does not import. Edits to the client alone repay the
-heap. Edits to the library do not, as each one checks the slow theory again.
+The library's theory gets slow. Edits to the client alone repay the library's heap. Edits to the
+library do not, as each one builds the heap again.
 """
 
+import atexit
 import os
 import shutil
 import subprocess
@@ -16,12 +17,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ISABELLE = os.environ.get("ISABELLE", "isabelle")
-SLOW = r"""theory Slow
-  imports Main
-begin
-ML \<open>val _ = Isabelle_System.bash "sleep 0.5"\<close>
-end
-"""
+SLOW = r"""ML \<open>val _ = Isabelle_System.bash "sleep 2"\<close>
+
+end"""
 CLIENT, LIB = "parent/client/Parent_Client.thy", "parent/lib/Parent_Lib.thy"
 
 
@@ -66,12 +64,14 @@ def main():
             shutil.copytree(HERE / name, test / name)
         for thy in HERE.glob("*.thy"):
             shutil.copy(thy, test)
-        (test / "parent/lib/Slow.thy").write_text(SLOW)
-        root = (test / "ROOT").read_text()
-        (test / "ROOT").write_text(root.replace("    Parent_Lib\n", "    Parent_Lib\n    Slow\n"))
+        lib = (test / LIB).read_text()
+        (test / LIB).write_text(lib[:lib.rindex("end")] + SLOW + "\n")
         run(ISABELLE, "build", "-c", "-d", str(test), "-o", "build_timing_threshold=0",
             "Linter_Parent_Lib", "Linter_Parent_Client")
 
+        # the builds went to the user's heap store
+        atexit.register(subprocess.run, [ISABELLE, "build", "-c", "-n", "-d", str(HERE),
+                                         "Linter_Parent_Lib", "Linter_Parent_Client"], capture_output=True)
         wrong = []
         def expect(name, want, *history):
             got = suggested(test, *history)
