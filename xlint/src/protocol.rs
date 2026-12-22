@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Range {
     pub start: usize,
     pub stop: usize,
@@ -22,8 +22,17 @@ pub struct Edit {
     pub text: String,
 }
 
+impl Edit {
+    pub fn delete(range: Range) -> Edit {
+        Edit {
+            range,
+            text: String::new(),
+        }
+    }
+}
+
 /// Something `unused` might delete. Its range may be wider than its text.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Piece {
     pub kind: String,
     pub text: String,
@@ -38,7 +47,7 @@ pub struct Piece {
 }
 
 /// A proof step that closes its goal, like Isabelle's `by` or a terminal tactic.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub text: String,
     pub range: Range,
@@ -46,11 +55,14 @@ pub struct Step {
     /// Texts `faster_step` tries in place of the step.
     #[serde(default)]
     pub candidates: Vec<String>,
+    /// See `chance::score`, for Isabelle only.
+    #[serde(skip)]
+    pub score: Option<f64>,
 }
 
 /// A `theorem` with its proof, a `definition`, or the file's `imports` as one declaration, on
 /// which a run checks the whole file. `ok` is false if it did not check as written.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Decl {
     pub key: String,
     pub name: String,
@@ -153,8 +165,30 @@ pub struct Question {
     pub serial: bool,
 }
 
+impl Question {
+    /// `what` tells the question from the declaration's others.
+    pub fn new(decl: &Decl, what: &str, ask: Ask, timeout_ms: u64) -> Question {
+        Question {
+            key: format!("{}:{what}", decl.key),
+            decl: decl.key.clone(),
+            ask,
+            timeout_ms,
+            runs: 1,
+            serial: false,
+        }
+    }
+
+    pub fn timed(self, runs: u32) -> Question {
+        Question {
+            runs,
+            serial: true,
+            ..self
+        }
+    }
+}
+
 /// `ms` has one time per run, of the edited declaration or step alone.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
     pub key: String,
     pub verdict: String,
@@ -173,10 +207,7 @@ impl Answer {
         Answer {
             key: key.to_string(),
             verdict: "unanswered".to_string(),
-            ms: Vec::new(),
-            message: String::new(),
-            suggestions: Vec::new(),
-            rules: Vec::new(),
+            ..Answer::default()
         }
     }
 

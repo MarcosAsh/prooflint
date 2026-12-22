@@ -14,10 +14,7 @@ fn finding(command: &Diagnostic) -> Finding {
         _ => "only prints",
     };
     let edits = match command.category.as_str() {
-        "exploration" => vec![Edit {
-            range: command.range,
-            text: String::new(),
-        }],
+        "exploration" => vec![Edit::delete(command.range)],
         _ => Vec::new(),
     };
     Finding {

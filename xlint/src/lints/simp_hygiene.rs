@@ -23,14 +23,7 @@ fn theorems(decls: &[Decl]) -> impl Iterator<Item = &Decl> {
 }
 
 fn question(decl: &Decl, options: &Options) -> Question {
-    Question {
-        key: format!("{}:stats", decl.key),
-        decl: decl.key.clone(),
-        ask: Ask::Stats,
-        timeout_ms: options.timeout_ms,
-        runs: 1,
-        serial: false,
-    }
+    Question::new(decl, "stats", Ask::Stats, options.timeout_ms)
 }
 
 /// `Namespace.name` is the rule of a declaration written as `name`.

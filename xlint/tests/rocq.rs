@@ -1,5 +1,4 @@
-//! The lints, `census` and `retime` against the real Rocq server. Skipped where there is no opam
-//! switch named `rocq`.
+//! The lints, `census` and `retime` against the real Rocq server.
 
 use std::path::Path;
 use std::process::Command;
@@ -13,7 +12,7 @@ use xlint::{census, fix, retime, rounds};
 
 const IN_SWITCH: [&str; 5] = ["opam", "exec", "--switch", "rocq", "--"];
 
-fn server() -> Option<Server> {
+fn server() -> Server {
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../provers/rocq");
     let in_switch = |args: &[&str]| {
         Command::new(IN_SWITCH[0])
@@ -22,13 +21,10 @@ fn server() -> Option<Server> {
             .current_dir(&project)
             .output()
     };
-    if !in_switch(&["rocq", "-v"]).is_ok_and(|output| output.status.success()) {
-        return None;
-    }
     // dune takes a lock on the build directory, and the tests run at once
     static BUILD: Once = Once::new();
     BUILD.call_once(|| {
-        let built = in_switch(&["dune", "build"]).unwrap();
+        let built = in_switch(&["dune", "build"]).expect("cannot run opam");
         assert!(
             built.status.success(),
             "{}",
@@ -44,15 +40,13 @@ fn server() -> Option<Server> {
         .map(|s| s.to_string())
         .chain([binary])
         .collect();
-    Some(Server::start(&command).unwrap())
+    Server::start(&command).unwrap()
 }
 
 #[test]
+#[ignore = "needs an opam switch named rocq"]
 fn rocq_finds_the_tactics_a_proof_does_not_need() {
-    let Some(mut prover) = server() else {
-        eprintln!("skipped: no opam switch rocq");
-        return;
-    };
+    let mut prover = server();
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../provers/rocq/test/Example.v");
     let source = std::fs::read_to_string(&file).unwrap();
     let loaded = prover.load(&file.display().to_string()).unwrap();
@@ -80,11 +74,9 @@ fn lints_file() -> String {
 }
 
 #[test]
+#[ignore = "needs an opam switch named rocq"]
 fn rocq_answers_the_other_lints() {
-    let Some(mut prover) = server() else {
-        eprintln!("skipped: no opam switch rocq");
-        return;
-    };
+    let mut prover = server();
     let loaded = prover.load(&lints_file()).unwrap();
     let options = Options {
         faster_step_slow_ms: 100,
@@ -125,11 +117,9 @@ fn rocq_answers_the_other_lints() {
 }
 
 #[test]
+#[ignore = "needs an opam switch named rocq"]
 fn rocq_times_the_commands_and_steps() {
-    let Some(mut prover) = server() else {
-        eprintln!("skipped: no opam switch rocq");
-        return;
-    };
+    let mut prover = server();
     let file = lints_file();
     let (rows, lost) = census::file_rows(&mut prover, &file, 30_000).unwrap();
     assert_eq!(lost, 0);
@@ -149,6 +139,6 @@ fn rocq_times_the_commands_and_steps() {
 
     let slowest = retime::slowest(&rows, 1);
     assert_eq!(slowest[0].text, steps[0]);
-    let retimed = retime::file_steps(&mut server().unwrap(), &file, &slowest, 3, 30_000).unwrap();
+    let retimed = retime::file_steps(&mut server(), &file, &slowest, 3, 30_000).unwrap();
     assert!(retimed[0].verdict == "closes" && retimed[0].runs_ms.len() == 3);
 }

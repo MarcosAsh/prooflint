@@ -1,17 +1,13 @@
-//! The Mizar wrapper on an article with known unneeded pieces. Skipped where Mizar is not in
-//! `~/opt/mizar`.
+//! The Mizar wrapper on an article with known unneeded pieces.
 
 use std::path::Path;
 use std::process::Command;
 
 #[test]
+#[ignore = "needs Mizar in ~/opt/mizar"]
 fn mizar_tools_report_as_findings() {
     let home = std::env::var("HOME").unwrap_or_default();
     let mizar = Path::new(&home).join("opt/mizar");
-    if !mizar.join("bin/verifier").exists() {
-        eprintln!("skipped: no ~/opt/mizar");
-        return;
-    }
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../provers/mizar");
     let path = format!(
         "{}:{}",

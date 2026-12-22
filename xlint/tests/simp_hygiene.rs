@@ -16,10 +16,7 @@ fn theorem(name: &str, line: usize) -> Decl {
         range: Range { start: 0, stop: 0 },
         line,
         ok: true,
-        steps: Vec::new(),
-        simps: Vec::new(),
-        pieces: Vec::new(),
-        probes: Vec::new(),
+        ..Decl::default()
     }
 }
 
@@ -43,8 +40,7 @@ impl Prover for Fake {
                 theorem("first", 5),
                 theorem("second", 9),
             ],
-            diagnostics: Vec::new(),
-            commands: Vec::new(),
+            ..File::default()
         })
     }
 

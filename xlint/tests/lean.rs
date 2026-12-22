@@ -1,35 +1,40 @@
-//! `census` and `retime` against the real Lean server. Skipped where `lake` is not installed.
+//! The lints, `census` and `retime` against the real Lean server.
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::Once;
 use xlint::lint::{Lint, Options};
 use xlint::lints::probes::{Constant, Vacuous};
 use xlint::lints::unused::Unused;
 use xlint::prover::{Prover, Server};
 use xlint::{census, fix, retime, rounds};
 
-fn server() -> Option<Server> {
+fn server() -> Server {
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../provers/lean");
-    let built = Command::new("lake")
-        .arg("build")
-        .current_dir(&project)
-        .output()
-        .ok()?;
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stdout)
-    );
+    // the tests run at once, and two builds would replace the binary under each other
+    static BUILD: Once = Once::new();
+    BUILD.call_once(|| {
+        let built = Command::new("lake")
+            .arg("build")
+            .current_dir(&project)
+            .output()
+            .expect("cannot run lake");
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stdout)
+        );
+    });
     let binary = project.join(".lake/build/bin/xlint-lean");
-    Some(Server::start(&[binary.display().to_string()]).unwrap())
+    let project = project.display().to_string();
+    let command = ["env", "-C", &project, "lake", "env"].map(str::to_string);
+    Server::start(&[&command[..], &[binary.display().to_string()]].concat()).unwrap()
 }
 
 #[test]
+#[ignore = "needs lake"]
 fn lean_times_the_commands_and_steps_of_the_example() {
-    let Some(mut prover) = server() else {
-        eprintln!("skipped: no lake");
-        return;
-    };
+    let mut prover = server();
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../provers/lean/test/Example.lean");
     let file = file.display().to_string();
     let (rows, lost) = census::file_rows(&mut prover, &file, 30_000).unwrap();
@@ -54,7 +59,7 @@ fn lean_times_the_commands_and_steps_of_the_example() {
     assert_eq!(steps[5], "simp_all");
 
     let slowest = retime::slowest(&rows, 2);
-    let retimed = retime::file_steps(&mut server().unwrap(), &file, &slowest, 3, 30_000).unwrap();
+    let retimed = retime::file_steps(&mut server(), &file, &slowest, 3, 30_000).unwrap();
     assert!(
         retimed
             .iter()
@@ -63,11 +68,9 @@ fn lean_times_the_commands_and_steps_of_the_example() {
 }
 
 #[test]
+#[ignore = "needs lake"]
 fn lean_checks_a_lemma_like_a_theorem() {
-    let Some(mut prover) = server() else {
-        eprintln!("skipped: no lake");
-        return;
-    };
+    let mut prover = server();
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../provers/lean/test/Lemma.lean");
     let loaded = prover.load(&file.display().to_string()).unwrap();
     let lemma = loaded.decls.iter().find(|decl| decl.name == "as_lemma");
@@ -77,11 +80,9 @@ fn lean_checks_a_lemma_like_a_theorem() {
 }
 
 #[test]
+#[ignore = "needs lake"]
 fn lean_drops_the_brackets_of_an_emptied_simp_list() {
-    let Some(mut prover) = server() else {
-        eprintln!("skipped: no lake");
-        return;
-    };
+    let mut prover = server();
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../provers/lean/test/Lemma.lean");
     let loaded = prover.load(&file.display().to_string()).unwrap();
     let options = Options::default();
@@ -93,11 +94,9 @@ fn lean_drops_the_brackets_of_an_emptied_simp_list() {
 }
 
 #[test]
+#[ignore = "needs lake"]
 fn lean_probes_find_contradictory_hypotheses_and_constant_predicates() {
-    let Some(mut prover) = server() else {
-        eprintln!("skipped: no lake");
-        return;
-    };
+    let mut prover = server();
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../provers/lean/test/Probe.lean");
     let loaded = prover.load(&file.display().to_string()).unwrap();
     let options = Options::default();
@@ -121,11 +120,9 @@ fn lean_probes_find_contradictory_hypotheses_and_constant_predicates() {
 }
 
 #[test]
+#[ignore = "needs lake"]
 fn lean_leaves_a_list_without_brackets_alone() {
-    let Some(mut prover) = server() else {
-        eprintln!("skipped: no lake");
-        return;
-    };
+    let mut prover = server();
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../provers/lean/test/Lemma.lean");
     let loaded = prover.load(&file.display().to_string()).unwrap();
     let decl = loaded.decls.iter().find(|decl| decl.name == "bracketless");

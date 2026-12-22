@@ -14,6 +14,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: xlint
-      # the tests that need Lean or Rocq skip themselves when the prover is absent
+      - run: cargo fmt --check
+        working-directory: xlint
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: xlint
+      # the tests that need a prover are ignored
       - run: cargo test
         working-directory: xlint

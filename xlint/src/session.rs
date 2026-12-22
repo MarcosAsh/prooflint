@@ -2,7 +2,7 @@
 
 use crate::lint::Options;
 use crate::prover::{Prover, Result};
-use crate::{fix, jobs, lints, rounds};
+use crate::{chance, fix, jobs, lints, rounds};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,11 @@ fn part(log: &Path, index: usize) -> PathBuf {
 
 impl Session<'_> {
     fn lint_file(&self, prover: &mut dyn Prover, file: &str, log: Option<&Path>) -> Result<Linted> {
-        let loaded = prover.load(file)?;
+        let mut loaded = prover.load(file)?;
+        if self.options.faster_step_budget_ms > 0 && file.ends_with(".thy") {
+            let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+            chance::add_scores(&text, &mut loaded.decls);
+        }
         let decls = &loaded.decls;
         let theorems = decls.iter().filter(|d| d.ok && d.kind == "theorem");
         eprintln!(

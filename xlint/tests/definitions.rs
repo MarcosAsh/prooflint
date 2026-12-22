@@ -29,7 +29,7 @@ fn piece(kind: &str, text: &str, deleted: &str, replacements: &[&str]) -> Piece 
         range: range(deleted),
         line: 1 + SOURCE[..range(deleted).start].matches('\n').count(),
         replacements: replacements.iter().map(|r| r.to_string()).collect(),
-        whole: None,
+        ..Piece::default()
     }
 }
 
@@ -41,10 +41,8 @@ fn decl(kind: &str, name: &str, text: &str, pieces: Vec<Piece>) -> Decl {
         range: range(text),
         line: 1 + SOURCE[..range(text).start].matches('\n').count(),
         ok: true,
-        steps: Vec::new(),
-        simps: Vec::new(),
         pieces,
-        probes: Vec::new(),
+        ..Decl::default()
     }
 }
 
@@ -70,8 +68,7 @@ impl Prover for Fake {
                 decl("definition", "T", "type T deriving Show, Eq", handlers),
                 decl("definition", "f", "def f n := g n\nby_measure n", measure),
             ],
-            diagnostics: Vec::new(),
-            commands: Vec::new(),
+            ..File::default()
         })
     }
 

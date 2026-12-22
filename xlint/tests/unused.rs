@@ -24,8 +24,7 @@ impl Prover for Fake {
     fn load(&mut self, _file: &str) -> Result<File> {
         Ok(File {
             decls: self.decls.clone(),
-            diagnostics: Vec::new(),
-            commands: Vec::new(),
+            ..File::default()
         })
     }
 
@@ -62,9 +61,7 @@ impl Fake {
             key: question.key.clone(),
             verdict: if fails { "fails" } else { "closes" }.to_string(),
             ms,
-            message: String::new(),
-            suggestions: Vec::new(),
-            rules: Vec::new(),
+            ..Answer::default()
         }
     }
 }
@@ -78,8 +75,7 @@ fn piece(kind: &str, text: &str, start: usize) -> Piece {
             stop: start + text.len(),
         },
         line: 1,
-        replacements: Vec::new(),
-        whole: None,
+        ..Piece::default()
     }
 }
 
@@ -109,10 +105,8 @@ fn decl(key: &str, source: &str, pieces: &[(&str, &str)]) -> Decl {
         },
         line: 1,
         ok: true,
-        steps: Vec::new(),
-        simps: Vec::new(),
         pieces,
-        probes: Vec::new(),
+        ..Decl::default()
     }
 }
 

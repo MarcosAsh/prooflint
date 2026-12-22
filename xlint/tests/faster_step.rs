@@ -13,6 +13,7 @@ const SOURCE: &str = "theorem t : goal := by slow";
 struct Fake {
     ms: HashMap<&'static str, u64>,
     suggestions: Vec<String>,
+    suggest_ms: u64,
     broken: &'static str,
 }
 
@@ -36,6 +37,7 @@ impl Prover for Fake {
                 "wrong".to_string(),
                 "slower".to_string(),
             ],
+            ..Step::default()
         };
         let range = Range {
             start: 0,
@@ -44,19 +46,15 @@ impl Prover for Fake {
         let decl = Decl {
             key: "T:0".into(),
             name: "t".into(),
-            kind: String::new(),
             range,
             line: 1,
             ok: true,
             steps: vec![step],
-            simps: Vec::new(),
-            pieces: vec![],
-            probes: Vec::new(),
+            ..Decl::default()
         };
         Ok(File {
             decls: vec![decl],
-            diagnostics: Vec::new(),
-            commands: Vec::new(),
+            ..File::default()
         })
     }
 
@@ -72,6 +70,7 @@ impl Fake {
             Ask::Suggest { .. } => {
                 answer.verdict = "closes".to_string();
                 answer.suggestions = self.suggestions.clone();
+                answer.ms = vec![self.suggest_ms];
             }
             Ask::Step { text, .. } => match self.ms.get(text.as_str()) {
                 Some(&ms) if ms <= question.timeout_ms => {
@@ -102,6 +101,7 @@ fn fake(ms: &[(&'static str, u64)]) -> Fake {
     Fake {
         ms: ms.iter().copied().collect(),
         suggestions: Vec::new(),
+        suggest_ms: 0,
         broken: "",
     }
 }
@@ -147,4 +147,52 @@ fn a_replacement_that_breaks_the_declaration_is_dropped() {
     let mut prover = fake(&[("slow", 4000), ("quick", 100)]);
     prover.broken = "quick";
     assert!(lint(&mut prover).is_empty());
+}
+
+/// Two steps of 4 s, where only the one with the higher score has a faster replacement.
+fn budgeted(budget_ms: u64) -> (usize, usize) {
+    let mut prover = fake(&[("slow", 4000), ("quick", 100)]);
+    let mut decl = prover.load("T").unwrap().decls.remove(0);
+    let mut hopeless = decl.steps[0].clone();
+    hopeless.range.start -= 1;
+    hopeless.candidates = vec!["wrong".to_string()];
+    hopeless.score = Some(0.0);
+    decl.steps[0].score = Some(3.0);
+    decl.steps.insert(0, hopeless);
+    let options = Options {
+        faster_step_budget_ms: budget_ms,
+        ..Options::default()
+    };
+    let decls = [decl];
+    let answers = rounds::run(&mut prover, &FasterStep, &decls, &options, None).unwrap();
+    let searched = answers.keys().filter(|k| k.ends_with(":suggest")).count();
+    (
+        searched,
+        FasterStep.report(&decls, &answers, &options).len(),
+    )
+}
+
+#[test]
+fn a_budget_starts_the_most_promising_search_first() {
+    assert_eq!(budgeted(1), (1, 1));
+    assert_eq!(budgeted(1_000_000), (2, 1));
+}
+
+#[test]
+fn the_time_of_suggestions_counts_towards_the_budget() {
+    let searched = |suggest_ms| {
+        let mut prover = fake(&[("slow", 4000)]);
+        prover.suggest_ms = suggest_ms;
+        let mut decl = prover.load("T").unwrap().decls.remove(0);
+        let mut other = decl.steps[0].clone();
+        other.range.start -= 1;
+        decl.steps.push(other);
+        let options = Options {
+            faster_step_budget_ms: 3000,
+            ..Options::default()
+        };
+        let answers = rounds::run(&mut prover, &FasterStep, &[decl], &options, None).unwrap();
+        answers.keys().filter(|k| k.ends_with(":suggest")).count()
+    };
+    assert_eq!((searched(0), searched(5000)), (2, 1));
 }

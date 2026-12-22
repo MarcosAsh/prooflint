@@ -72,16 +72,13 @@ pub fn file_rows(
         .collect();
     let questions: Vec<Question> = steps
         .iter()
-        .map(|(decl, i, step)| Question {
-            key: format!("{}:{}:census", decl.key, step.range.start),
-            decl: decl.key.clone(),
-            ask: Ask::Step {
+        .map(|(decl, i, step)| {
+            let ask = Ask::Step {
                 step: *i,
                 text: step.text.clone(),
-            },
-            timeout_ms,
-            runs: 1,
-            serial: true,
+            };
+            let what = format!("{}:census", step.range.start);
+            Question::new(decl, &what, ask, timeout_ms).timed(1)
         })
         .collect();
     let answers: HashMap<String, _> = prover

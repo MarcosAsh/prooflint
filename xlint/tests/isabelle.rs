@@ -1,6 +1,5 @@
-//! `unused` and `faster_step` against the real Isabelle server, `isabelle xlint_server`. Skipped
-//! where there is no `isabelle` (or `$ISABELLE`), or where this checkout is not the registered
-//! isabelle_linter component.
+//! The lints against the real Isabelle server, `isabelle xlint_server`. `$ISABELLE` names another
+//! executable than `isabelle`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -23,22 +22,22 @@ fn isabelle() -> String {
 }
 
 /// A server on the session directory `dir`, with `file` loaded.
-fn server(dir: &str, file: &str) -> Option<(Server, File, String)> {
-    // no isabelle skips, but one that fails does not
+fn server(dir: &str, file: &str) -> (Server, File, String) {
     let home = Command::new(isabelle())
         .args(["getenv", "-b", "ISABELLE_LINTER_HOME"])
         .output()
-        .ok()?;
+        .expect("cannot run isabelle");
     assert!(
         home.status.success(),
         "{}",
         String::from_utf8_lossy(&home.stderr)
     );
     let home = String::from_utf8_lossy(&home.stdout).trim().to_string();
-    if Path::new(&home).canonicalize().ok()? != repo() {
-        eprintln!("skipped: the registered isabelle_linter is {home:?}");
-        return None;
-    }
+    assert_eq!(
+        Path::new(&home).canonicalize().ok(),
+        Some(repo()),
+        "another checkout is the registered component"
+    );
     static BUILD: Once = Once::new();
     BUILD.call_once(|| {
         let built = Command::new(isabelle())
@@ -57,7 +56,7 @@ fn server(dir: &str, file: &str) -> Option<(Server, File, String)> {
     assert_eq!(server.hello().unwrap().prover, "isabelle");
     let file = Path::new(&dir).join(file).display().to_string();
     let loaded = server.load(&file).unwrap();
-    Some((server, loaded, file))
+    (server, loaded, file)
 }
 
 fn findings(
@@ -92,10 +91,9 @@ fn options() -> Options {
 }
 
 #[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
 fn isabelle_finds_what_the_comments_of_the_unused_example_say() {
-    let Some((mut prover, loaded, _)) = server("test", "Unused.thy") else {
-        return;
-    };
+    let (mut prover, loaded, _) = server("test", "Unused.thy");
     let found = findings(&mut prover, &Unused, &loaded, &options());
     assert_eq!(names(&loaded, &found), ["u1", "u2", "u3", "u4", "u5"]);
     assert!(
@@ -107,11 +105,9 @@ fn isabelle_finds_what_the_comments_of_the_unused_example_say() {
 }
 
 #[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
 fn both_linters_remove_empty_lists_without_rewriting_the_rest_of_the_lemma() {
-    let Some((mut prover, loaded, file)) = server("provers/isabelle/test", "Unused_Lists.thy")
-    else {
-        return;
-    };
+    let (mut prover, loaded, file) = server("provers/isabelle/test", "Unused_Lists.thy");
     let found = findings(&mut prover, &Unused, &loaded, &options());
     drop(prover);
     assert_eq!(found.len(), 8);
@@ -154,10 +150,9 @@ fn both_linters_remove_empty_lists_without_rewriting_the_rest_of_the_lemma() {
 }
 
 #[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
 fn isabelle_offsets_are_bytes_of_a_file_with_raw_and_escaped_symbols() {
-    let Some((mut prover, loaded, file)) = server("provers/isabelle/test", "Symbols.thy") else {
-        return;
-    };
+    let (mut prover, loaded, file) = server("provers/isabelle/test", "Symbols.thy");
     let text = std::fs::read_to_string(&file).unwrap();
     for decl in &loaded.decls {
         assert!(decl.ok, "{}", decl.name);
@@ -209,10 +204,9 @@ fn isabelle_offsets_are_bytes_of_a_file_with_raw_and_escaped_symbols() {
 }
 
 #[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
 fn isabelle_rejects_edits_that_add_an_oracle() {
-    let Some((mut prover, loaded, _)) = server("test", "Oracles.thy") else {
-        return;
-    };
+    let (mut prover, loaded, _) = server("test", "Oracles.thy");
     let found = findings(&mut prover, &Unused, &loaded, &options());
     assert_eq!(names(&loaded, &found), ["o2", "o3"]);
 
@@ -241,10 +235,9 @@ fn isabelle_rejects_edits_that_add_an_oracle() {
 
 /// Checks the suggestion, not its timing, which a loaded machine upsets.
 #[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
 fn isabelle_suggests_simp_only_with_the_rules_a_slow_simp_used() {
-    let Some((mut prover, loaded, _)) = server("provers/isabelle/test", "Symbols.thy") else {
-        return;
-    };
+    let (mut prover, loaded, _) = server("provers/isabelle/test", "Symbols.thy");
     let decl = loaded.decls.iter().find(|d| d.name == "slow").unwrap();
     let question = |key: &str, ask: Ask| Question {
         key: key.to_string(),
@@ -274,11 +267,10 @@ fn isabelle_suggests_simp_only_with_the_rules_a_slow_simp_used() {
 }
 
 #[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
 fn isabelle_diagnostics_keep_tests_and_remove_exploration() {
     use xlint::lints::diagnostic_commands::DiagnosticCommands;
-    let Some((mut prover, loaded, file)) = server("test", "Diagnostic.thy") else {
-        return;
-    };
+    let (mut prover, loaded, file) = server("test", "Diagnostic.thy");
     let source = std::fs::read_to_string(file).unwrap();
     for cmd in &loaded.commands {
         assert_eq!(source[cmd.range.start..cmd.range.stop], cmd.text);
@@ -301,10 +293,9 @@ fn isabelle_diagnostics_keep_tests_and_remove_exploration() {
 }
 
 #[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
 fn isabelle_definitions_keep_induction_rules_used_in_other_theories() {
-    let Some((mut prover, _, file)) = server("test", "Def_Lints.thy") else {
-        return;
-    };
+    let (mut prover, _, file) = server("test", "Def_Lints.thy");
     let found = prover
         .native_lint("definitions", &options())
         .unwrap()
@@ -322,6 +313,7 @@ fn isabelle_definitions_keep_induction_rules_used_in_other_theories() {
 }
 
 #[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
 fn isabelle_removes_a_redundant_import_after_building_a_copy() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("redundant");
     std::fs::create_dir_all(&dir).unwrap();
@@ -334,9 +326,7 @@ fn isabelle_removes_a_redundant_import_after_building_a_copy() {
     ] {
         std::fs::write(dir.join(name), text).unwrap();
     }
-    let Some((mut prover, _, file)) = server(dir.to_str().unwrap(), "Top.thy") else {
-        return;
-    };
+    let (mut prover, _, file) = server(dir.to_str().unwrap(), "Top.thy");
     let found = prover
         .native_lint("unused_imports", &options())
         .unwrap()

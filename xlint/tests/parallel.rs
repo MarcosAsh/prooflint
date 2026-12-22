@@ -27,8 +27,7 @@ impl Prover for Fake {
             text: "h".to_string(),
             range,
             line: 1,
-            replacements: Vec::new(),
-            whole: None,
+            ..Piece::default()
         };
         Ok(File {
             decls: vec![Decl {
@@ -38,13 +37,10 @@ impl Prover for Fake {
                 range,
                 line: 1,
                 ok: true,
-                steps: Vec::new(),
-                simps: Vec::new(),
                 pieces: vec![piece],
-                probes: Vec::new(),
+                ..Decl::default()
             }],
-            diagnostics: Vec::new(),
-            commands: Vec::new(),
+            ..File::default()
         })
     }
 

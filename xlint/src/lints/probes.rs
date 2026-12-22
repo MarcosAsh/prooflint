@@ -9,17 +9,11 @@ const AUTOMATION: &str =
     "(intros; first | contradiction | decide | omega | (simp_all; done) | grind)";
 
 fn question(decl: &Decl, claim: &str, options: &Options) -> Question {
-    Question {
-        key: format!("{}:probe:{claim}", decl.key),
-        decl: decl.key.clone(),
-        ask: Ask::Probe {
-            claim: claim.to_string(),
-            tactic: AUTOMATION.to_string(),
-        },
-        timeout_ms: options.probe_ms,
-        runs: 1,
-        serial: false,
-    }
+    let ask = Ask::Probe {
+        claim: claim.to_string(),
+        tactic: AUTOMATION.to_string(),
+    };
+    Question::new(decl, &format!("probe:{claim}"), ask, options.probe_ms)
 }
 
 fn ask(decls: &[Decl], claims: &[&str], answers: &Answers, options: &Options) -> Vec<Question> {

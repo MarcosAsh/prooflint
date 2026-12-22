@@ -43,23 +43,21 @@ impl Prover for Fake {
                 text: tactic.to_string(),
                 range: range(tactic),
                 line: 1,
-                candidates: Vec::new(),
+                ..Step::default()
             }],
-            simps: Vec::new(),
-            pieces: Vec::new(),
-            probes: Vec::new(),
+            ..Decl::default()
         };
         Ok(File {
             decls: vec![
                 theorem("t", "theorem t : goal := by slow", "slow"),
                 theorem("u", "theorem u : goal := by quick", "quick"),
             ],
-            diagnostics: Vec::new(),
             commands: vec![
                 command("def", "def d := 1", 40),
                 command("theorem", "theorem t : goal := by slow", 5000),
                 command("theorem", "theorem u : goal := by quick", 60),
             ],
+            ..File::default()
         })
     }
 

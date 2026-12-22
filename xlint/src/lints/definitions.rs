@@ -1,7 +1,7 @@
 //! Parts of a definition the file does not need, like a derived instance, or that have a cheaper
 //! form, like a termination proof for structural recursion. The fix is checked on the whole file.
 
-use crate::lint::{Answers, Finding, Lint, Options};
+use crate::lint::{Answers, Finding, Lint, Options, Search, answered};
 use crate::lints::unused::{IMPORTS, joined};
 use crate::protocol::{Answer, Ask, Decl, Edit, Question};
 
@@ -19,7 +19,7 @@ struct Fix {
     after: u64,
 }
 
-struct Search<'a> {
+struct Definition<'a> {
     decl: &'a Decl,
     /// The declaration a run of which checks the whole file.
     file: Option<&'a Decl>,
@@ -37,33 +37,22 @@ fn texts(edits: &[(usize, Edit)]) -> Vec<Edit> {
     all
 }
 
-impl Search<'_> {
+impl Definition<'_> {
     fn run(&self, on: &Decl, what: &str, edits: &[(usize, Edit)], timeout_ms: u64) -> Question {
+        let edits = texts(edits);
+        let what = format!("definition:{what}");
         Question {
-            key: format!("{}:definition:{what}", self.decl.key),
             decl: on.key.clone(),
-            ask: Ask::Run {
-                edits: texts(edits),
-            },
-            timeout_ms,
-            runs: 1,
-            serial: false,
+            ..Question::new(self.decl, &what, Ask::Run { edits }, timeout_ms)
         }
     }
 
-    fn answered(&self, questions: Vec<Question>) -> Result<Vec<&Answer>, Vec<Question>> {
-        let (known, missing): (Vec<Question>, Vec<Question>) = questions
-            .into_iter()
-            .partition(|q| self.answers.contains_key(&q.key));
-        if missing.is_empty() {
-            Ok(known.iter().map(|q| &self.answers[&q.key]).collect())
-        } else {
-            Err(missing)
-        }
+    fn answered(&self, questions: Vec<Question>) -> Search<Vec<&Answer>> {
+        answered(self.answers, questions)
     }
 
     /// Per piece, its first replacement the definition still checks with; then the file.
-    fn check(&self) -> Result<Option<Fix>, Vec<Question>> {
+    fn check(&self) -> Search<Option<Fix>> {
         let decl = self.decl;
         let original = self.run(decl, "original", &[], self.options.timeout_ms);
         let original = self.answered(vec![original])?[0];
@@ -94,10 +83,9 @@ impl Search<'_> {
         if kept.is_empty() {
             return Ok(None);
         }
-        let timing = |what: &str, edits: &[(usize, Edit)]| Question {
-            runs: self.options.runs,
-            serial: true,
-            ..self.run(decl, what, edits, budget_ms)
+        let timing = |what: &str, edits: &[(usize, Edit)]| {
+            self.run(decl, what, edits, budget_ms)
+                .timed(self.options.runs)
         };
         let times = self.answered(vec![
             timing("time:before", &[]),
@@ -111,7 +99,7 @@ impl Search<'_> {
     }
 
     /// All at once, else those the file checks with alone, else the first of them.
-    fn in_file(&self, edits: Vec<(usize, Edit)>) -> Result<Vec<(usize, Edit)>, Vec<Question>> {
+    fn in_file(&self, edits: Vec<(usize, Edit)>) -> Search<Vec<(usize, Edit)>> {
         let Some(file) = self.file else {
             return Ok(edits);
         };
@@ -147,12 +135,12 @@ fn searches<'a>(
     decls: &'a [Decl],
     answers: &'a Answers,
     options: &'a Options,
-) -> impl Iterator<Item = Search<'a>> {
+) -> impl Iterator<Item = Definition<'a>> {
     let file = decls.iter().find(|d| d.kind == IMPORTS);
     decls
         .iter()
         .filter(|d| d.ok && d.kind == "definition" && !d.pieces.is_empty())
-        .map(move |decl| Search {
+        .map(move |decl| Definition {
             decl,
             file,
             answers,

@@ -1,10 +1,25 @@
 //! A lint asks questions in rounds, with all answers so far, until it asks nothing new; then it
 //! turns the answers into findings.
 
-use crate::protocol::{Answer, Decl, Edit, File};
+use crate::protocol::{Answer, Decl, Edit, File, Question};
 use std::collections::HashMap;
+use std::str::FromStr;
 
 pub type Answers = HashMap<String, Answer>;
+
+/// The result of a search, or the questions it still has to ask.
+pub type Search<T> = Result<T, Vec<Question>>;
+
+pub fn answered(answers: &Answers, questions: Vec<Question>) -> Search<Vec<&Answer>> {
+    let (known, missing): (Vec<Question>, Vec<Question>) = questions
+        .into_iter()
+        .partition(|q| answers.contains_key(&q.key));
+    if missing.is_empty() {
+        Ok(known.iter().map(|q| &answers[&q.key]).collect())
+    } else {
+        Err(missing)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -22,6 +37,8 @@ pub struct Options {
     pub faster_step_slow_ms: u64,
     /// How many times faster a step's replacement has to be.
     pub faster_step_speedup: f64,
+    /// `faster_step` starts no more searches after this many ms of prover time, 0 for no limit.
+    pub faster_step_budget_ms: u64,
     /// `simp_hygiene` reports a rule once the file's proofs try it this often.
     pub simp_hygiene_min: u64,
     /// `simp_scope` leaves declarations under this many ms alone.
@@ -42,6 +59,7 @@ impl Default for Options {
             unused_ahead: 4,
             faster_step_slow_ms: 1000,
             faster_step_speedup: 2.0,
+            faster_step_budget_ms: 0,
             simp_hygiene_min: 100,
             simp_scope_slow_ms: 1000,
             simp_scope_speedup: 1.2,
@@ -50,36 +68,30 @@ impl Default for Options {
     }
 }
 
+fn parsed<T: FromStr>(name: &str, value: &str) -> Result<T, String> {
+    value
+        .parse()
+        .map_err(|_| format!("bad value for {name}: {value}"))
+}
+
 impl Options {
     pub fn set(&mut self, assignment: &str) -> Result<(), String> {
         let (name, value) = assignment
             .split_once('=')
             .ok_or(format!("expected NAME=VALUE, got {assignment}"))?;
-        let bad = |_| format!("bad value for {name}: {value}");
         match name {
-            "timeout_ms" => self.timeout_ms = value.parse().map_err(bad)?,
-            "factor" => {
-                self.factor = value
-                    .parse()
-                    .map_err(|_| format!("bad value for {name}: {value}"))?
-            }
-            "batch" => self.batch = value.parse().map_err(bad)?,
-            "runs" => self.runs = value.parse().map_err(bad)?,
-            "unused_ahead" => self.unused_ahead = value.parse().map_err(bad)?,
-            "faster_step_slow_ms" => self.faster_step_slow_ms = value.parse().map_err(bad)?,
-            "faster_step_speedup" => {
-                self.faster_step_speedup = value
-                    .parse()
-                    .map_err(|_| format!("bad value for {name}: {value}"))?
-            }
-            "simp_scope_slow_ms" => self.simp_scope_slow_ms = value.parse().map_err(bad)?,
-            "simp_scope_speedup" => {
-                self.simp_scope_speedup = value
-                    .parse()
-                    .map_err(|_| format!("bad value for {name}: {value}"))?
-            }
-            "simp_hygiene_min" => self.simp_hygiene_min = value.parse().map_err(bad)?,
-            "probe_ms" => self.probe_ms = value.parse().map_err(bad)?,
+            "timeout_ms" => self.timeout_ms = parsed(name, value)?,
+            "factor" => self.factor = parsed(name, value)?,
+            "batch" => self.batch = parsed(name, value)?,
+            "runs" => self.runs = parsed(name, value)?,
+            "unused_ahead" => self.unused_ahead = parsed(name, value)?,
+            "faster_step_slow_ms" => self.faster_step_slow_ms = parsed(name, value)?,
+            "faster_step_speedup" => self.faster_step_speedup = parsed(name, value)?,
+            "faster_step_budget_ms" => self.faster_step_budget_ms = parsed(name, value)?,
+            "simp_hygiene_min" => self.simp_hygiene_min = parsed(name, value)?,
+            "simp_scope_slow_ms" => self.simp_scope_slow_ms = parsed(name, value)?,
+            "simp_scope_speedup" => self.simp_scope_speedup = parsed(name, value)?,
+            "probe_ms" => self.probe_ms = parsed(name, value)?,
             _ => return Err(format!("unknown option {name}")),
         }
         Ok(())
@@ -105,12 +117,7 @@ pub struct Finding {
 
 pub trait Lint {
     fn name(&self) -> &'static str;
-    fn ask(
-        &self,
-        decls: &[Decl],
-        answers: &Answers,
-        options: &Options,
-    ) -> Vec<crate::protocol::Question>;
+    fn ask(&self, decls: &[Decl], answers: &Answers, options: &Options) -> Vec<Question>;
     fn report(&self, decls: &[Decl], answers: &Answers, options: &Options) -> Vec<Finding>;
     /// What the loaded file shows without any question.
     fn read(&self, _file: &File) -> Vec<Finding> {
