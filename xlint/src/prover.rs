@@ -10,6 +10,10 @@ pub type Result<T> = std::result::Result<T, String>;
 pub trait Prover {
     fn hello(&mut self) -> Result<Hello>;
     fn load(&mut self, file: &str) -> Result<File>;
+    /// Checks a session once, for its files to be loaded one after another.
+    fn load_session(&mut self, _name: &str) -> Result<Vec<String>> {
+        Err("this prover has no sessions".to_string())
+    }
     fn native_lint(&mut self, _name: &str, _options: &Options) -> Result<Option<Vec<Finding>>> {
         Ok(None)
     }
@@ -103,6 +107,16 @@ impl Prover for Server {
         match self.receive()? {
             Response::Loaded { file } => Ok(file),
             other => Err(format!("expected loaded, got {other:?}")),
+        }
+    }
+
+    fn load_session(&mut self, name: &str) -> Result<Vec<String>> {
+        self.send(&Request::LoadSession {
+            session: name.to_string(),
+        })?;
+        match self.receive()? {
+            Response::Session { files } => Ok(files),
+            other => Err(format!("expected session, got {other:?}")),
         }
     }
 

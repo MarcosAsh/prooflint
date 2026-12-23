@@ -61,7 +61,7 @@ object Faster_Step extends Lint {
 
   /* The step's own methods without one of their facts. */
   def dropping(step: Step): List[String] = {
-    val start = step.cmd.body.head.range.start
+    val start = step.range.start
 
     def cut(fact: List[Tok]): String = {
       val before = step.methods.substring(0, fact.head.range.start - start).nn.stripTrailing.nn
@@ -175,12 +175,13 @@ object Faster_Step extends Lint {
     }
   }
 
-  private def edit(step: Step, method: String): (Text.Range, String) = step.cmd.range -> (step.kind + " " + method)
+  private def edit(lemma: Lemma, step: Step, method: String): (Text.Range, String) =
+    step.range -> step.spaced(lemma.text, method)
 
   /* The whole lemma with the step's edit, which also checks it for new oracles. */
   private def edited(lemma: Lemma, step: Step, method: String, options: Options): Pide.Question =
     Pide.Question(key(lemma, step, "check:" + method), lemma.theory, lemma.before.command, "linter_run",
-      List(lemma.named(lemma.replace_all(List(edit(step, method)))), lemma.named(lemma.source)),
+      List(lemma.named(lemma.replace_all(List(edit(lemma, step, method)))), lemma.named(lemma.source)),
       Time.seconds(options.real("linter_timeout")))
 
   /* Each run gets twice the original's time. */
@@ -304,7 +305,7 @@ object Faster_Step extends Lint {
     } yield {
       val message = "`" + step.kind + " " + faster.method + "` takes " + faster.medians.after + " ms instead of " +
         faster.medians.before + " ms for `" + step.kind + " " + step.methods + "`"
-      val change = edit(step, faster.method)
+      val change = edit(lemma, step, faster.method)
       Finding(name, lemma, lemma.line(step.cmd.range.start), message, Some(lemma.replace_all(List(change))),
         Some(change))
     }

@@ -1,6 +1,7 @@
 //! Lint files, each with its own server, and report them in the order they were given.
 
-use crate::lint::Options;
+use crate::lint::{Lint, Options};
+use crate::lints::unused::UnusedImports;
 use crate::prover::{Prover, Result};
 use crate::{chance, fix, jobs, lints, rounds};
 use std::fmt::Write as _;
@@ -85,6 +86,51 @@ impl Session<'_> {
             report,
             findings: findings.len(),
         })
+    }
+
+    /// Lints all files of a session with one prover. Returns the same counts as `lint_files`.
+    pub fn lint_session(
+        &self,
+        prover: &mut dyn Prover,
+        name: &str,
+        out: &mut dyn Write,
+    ) -> Result<(usize, usize)> {
+        let imports = UnusedImports.name();
+        let named = self.lints.unwrap_or(&[]);
+        // the prover checks the other fixes with the old imports
+        let (alone, others) = named.iter().partition::<Vec<_>, _>(|lint| *lint == imports);
+        if self.fix && !alone.is_empty() && !others.is_empty() {
+            return Err(format!("-F needs {imports} in a run of its own"));
+        }
+        // it checks the session again for every file, so it only runs by name
+        let default: Vec<String> = lints::all()
+            .iter()
+            .map(|lint| lint.name().to_string())
+            .filter(|lint| lint != imports)
+            .collect();
+        let session = Session {
+            lints: self.lints.or(Some(&default)),
+            ..*self
+        };
+
+        let files = prover.load_session(name)?;
+        if files.is_empty() {
+            return Err(format!("session {name} has no theories to check"));
+        }
+        let (mut findings, mut failed) = (0, 0);
+        for file in files {
+            match session.lint_file(prover, &file, self.log) {
+                Ok(linted) => {
+                    findings += linted.findings;
+                    let _ = out.write_all(linted.report.as_bytes());
+                }
+                Err(message) => {
+                    failed += 1;
+                    eprintln!("*** {file}: {message}");
+                }
+            }
+        }
+        Ok((findings, failed))
     }
 
     /// Reports and the question log come out in file order. A file that fails is named on

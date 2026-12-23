@@ -103,3 +103,111 @@ echo '{"response":"findings","findings":[{"lint":"definitions","decl":"d","line"
             .contains("[definitions] cheaper")
     );
 }
+
+/// `lint_session` with a server that has the files A.v, B.v and C.v, of which B.v fails to load.
+fn lint_session(
+    files: &str,
+    lints: Option<&[String]>,
+    fix: bool,
+) -> Result<(usize, usize), String> {
+    use xlint::lint::Options;
+    use xlint::session::Session;
+
+    let script = r#"
+read -r hello
+echo '{"response":"hello","hello":{"prover":"test","version":"1","native_lints":["unused_imports"]}}'
+read -r load
+case "$load" in *'"request":"load_session","session":"S"'*) ;; *) exit 1 ;; esac
+echo '{"response":"session","files":[FILES]}'
+while read -r request; do
+  case "$request" in
+    *'"request":"lint"'*) echo '{"response":"findings","findings":[{"lint":"unused_imports","decl":"","line":1,"message":"m","edits":[]}]}' ;;
+    *B.v*) echo '{"response":"error","message":"changed"}' ;;
+    *) echo '{"response":"loaded","decls":[],"diagnostics":[{"name":"value","text":"value","category":"noise","range":{"start":0,"stop":1},"line":1,"ms":5},{"name":"value","text":"value","category":"noise","range":{"start":0,"stop":1},"line":2,"ms":5}]}' ;;
+  esac
+done
+"#
+    .replace("FILES", files);
+    let options = Options::default();
+    let session = Session {
+        lints,
+        options: &options,
+        log: None,
+        fix,
+        jobs: 1,
+    };
+    let mut server = Server::start(&["sh".into(), "-c".into(), script])?;
+    server.hello()?;
+    session.lint_session(&mut server, "S", &mut Vec::new())
+}
+
+#[test]
+fn a_file_that_fails_does_not_stop_the_rest_of_the_session() {
+    let counts = lint_session(r#""A.v","B.v","C.v""#, None, false);
+    assert_eq!(counts, Ok((4, 1)));
+}
+
+#[test]
+fn a_session_without_theories_is_an_error() {
+    assert!(lint_session("", None, false).is_err());
+}
+
+#[test]
+fn unused_imports_runs_on_a_session_only_by_name_and_fixes_alone() {
+    let imports = "unused_imports".to_string();
+    let both = [imports.clone(), "diagnostic_commands".to_string()];
+    let one_file = r#""A.v""#;
+    assert_eq!(lint_session(one_file, None, false), Ok((2, 0)));
+    assert_eq!(lint_session(one_file, Some(&both), false), Ok((3, 0)));
+    assert!(lint_session(one_file, Some(&both), true).is_err());
+    assert_eq!(lint_session(one_file, Some(&[imports]), true), Ok((1, 0)));
+}
+
+#[test]
+fn edits_that_touch_do_not_join_words() {
+    let edit = |text: &str, of: &str, new: &str| {
+        let start = text.find(of).unwrap();
+        let stop = start + of.len();
+        let range = Range { start, stop };
+        let text = new.to_string();
+        Edit { range, text }
+    };
+    let check = |text: &str, changes: &[(&str, &str)], fixed: &str| {
+        let edits: Vec<Edit> = changes
+            .iter()
+            .map(|(of, new)| edit(text, of, new))
+            .collect();
+        assert_eq!(xlint::fix::apply(text, &edits).unwrap(), fixed);
+    };
+    check(
+        "by(slow) thm xend",
+        &[("(slow)", " simp"), (" thm x", "")],
+        "by simp end",
+    );
+    check(
+        "by simp thm x thm yend",
+        &[(" thm x", ""), (" thm y", "")],
+        "by simp end",
+    );
+    check("by simp thm x\n", &[(" thm x", "")], "by simp\n");
+    check(
+        "Show.\nslow. Qed",
+        &[("Show.\n", ""), ("slow.", "fast.")],
+        "fast. Qed",
+    );
+    check(
+        "thm x\nfun f",
+        &[("thm x\n", ""), ("fun", "primrec")],
+        "primrec f",
+    );
+    check("(f) x1", &[("(f)", "g"), (" ", ""), ("x", "y")], "g y1");
+
+    let insert = |text: &str| Edit {
+        range: Range { start: 0, stop: 0 },
+        text: text.to_string(),
+    };
+    let inserted = xlint::fix::apply("", &[insert("by"), insert("simp")]);
+    assert_eq!(inserted.unwrap(), "by simp");
+    let backwards = Edit::delete(Range { start: 2, stop: 1 });
+    assert!(xlint::fix::apply("abc", &[backwards]).is_err());
+}

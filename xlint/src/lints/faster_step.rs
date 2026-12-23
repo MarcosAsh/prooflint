@@ -221,7 +221,11 @@ impl Lint for FasterStep {
         searches(decls, answers, options)
             .filter_map(|s| {
                 let faster = s.check().ok().flatten()?;
-                let step = |text: &str| format!("{} {text}", s.step.kind).trim_start().to_string();
+                let step = |text: &str| {
+                    format!("{} {}", s.step.kind, text.trim())
+                        .trim_start()
+                        .to_string()
+                };
                 let message = format!(
                     "`{}` takes {} ms instead of {} ms for `{}`",
                     step(&faster.text),

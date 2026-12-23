@@ -241,6 +241,10 @@ pub enum Request {
     Load {
         file: String,
     },
+    /// Check all files of a session. A later `Load` of one does not check it again.
+    LoadSession {
+        session: String,
+    },
     Ask {
         question: Question,
     },
@@ -259,6 +263,9 @@ pub enum Request {
 pub enum Response {
     Hello {
         hello: Hello,
+    },
+    Session {
+        files: Vec<String>,
     },
     Loaded {
         #[serde(flatten)]

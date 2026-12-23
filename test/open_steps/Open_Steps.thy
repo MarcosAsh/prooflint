@@ -42,4 +42,20 @@ proof -
   then show ?thesis by simp
 qed
 
-end
+lemma tagged:
+  assumes "P (xs @ ys)"
+  shows "P (([] @ xs) @ ys)"
+  apply %invisible (sleep 1.5, simp only: append_Nil)
+  apply (rule assms)
+  done
+
+text \<open>Without its fact the first method is a plain `simp`, which needs a space.\<close>
+lemma two_methods:
+  assumes "P (xs @ ys)"
+  shows "P (([] @ xs) @ ys)"
+  by(simp only: append_Nil) (rule assms)
+
+lemma touches_the_end: "x = (x::nat) \<and> rev (rev xs) = xs"
+proof (rule conjI)
+  show "x = x" ..
+qed (sleep 1.5, simp)end

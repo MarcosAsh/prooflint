@@ -33,18 +33,36 @@ pub fn apply(text: &str, edits: &[Edit]) -> Result<String, String> {
     {
         return Err("overlapping edits".to_string());
     }
-    let mut fixed = text.to_string();
-    for edit in edits.iter().rev() {
-        if edit.range.stop > fixed.len()
-            || !fixed.is_char_boundary(edit.range.start)
-            || !fixed.is_char_boundary(edit.range.stop)
+    let mut fixed = String::new();
+    let mut done = 0;
+    let mut spaced = false;
+    for (i, edit) in edits.iter().enumerate() {
+        if edit.range.start > edit.range.stop
+            || !text.is_char_boundary(edit.range.start)
+            || !text.is_char_boundary(edit.range.stop)
         {
             return Err(format!(
                 "edit {}-{} does not fit the file",
                 edit.range.start, edit.range.stop
             ));
         }
-        fixed.replace_range(edit.range.start..edit.range.stop, &edit.text);
+        let touching = i > 0 && edit.range.start == done;
+        if !touching {
+            join(&mut fixed, &text[done..edit.range.start], spaced);
+        }
+        join(&mut fixed, &edit.text, touching);
+        spaced = touching && edit.text.is_empty();
+        done = edit.range.stop;
     }
+    join(&mut fixed, &text[done..], spaced);
     Ok(fixed)
+}
+
+/// Edits that touch may each rely on the space that the other deletes.
+fn join(fixed: &mut String, next: &str, spaced: bool) {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '\'';
+    if spaced && fixed.ends_with(word) && next.starts_with(word) {
+        fixed.push(' ');
+    }
+    fixed.push_str(next);
 }

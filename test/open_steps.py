@@ -9,7 +9,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "open_steps" / "Open_Steps.thy"
 FASTER = {"closes_one_goal": "apply", "leaves_a_changed_goal": "apply",
-          "ends_with_a_method": "qed", "ends_inside_a_proof": "qed"}
+          "ends_with_a_method": "qed", "ends_inside_a_proof": "qed",
+          "tagged": "apply", "touches_the_end": "qed"}
 
 
 def main():

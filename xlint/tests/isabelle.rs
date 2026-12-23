@@ -355,7 +355,7 @@ fn isabelle_removes_a_redundant_import_after_building_a_copy() {
 #[ignore = "needs Isabelle with this checkout as a component"]
 fn isabelle_replaces_apply_and_qed_steps() {
     use xlint::lints::faster_step::FasterStep;
-    let (mut prover, loaded, _) = server_with(
+    let (mut prover, loaded, file) = server_with(
         "test",
         "open_steps/Open_Steps.thy",
         &["faster_step_open=true"],
@@ -368,8 +368,23 @@ fn isabelle_replaces_apply_and_qed_steps() {
             "closes_one_goal",
             "leaves_a_changed_goal",
             "ends_with_a_method",
-            "ends_inside_a_proof"
+            "ends_inside_a_proof",
+            "tagged",
+            "touches_the_end"
         ]
+    );
+    let (edits, _) = fix::disjoint(&found);
+    let fixed = fix::apply(&std::fs::read_to_string(file).unwrap(), &edits).unwrap();
+    assert!(!fixed.contains("sleep 1.5, simp"), "{fixed}");
+    assert!(fixed.contains("apply %invisible "), "{fixed}");
+    let last = fixed.lines().last().unwrap();
+    assert!(last.ends_with(" end") || last.ends_with(")end"), "{last}");
+
+    let decl = |d: &&Decl| d.name == "two_methods";
+    let candidates = &loaded.decls.iter().find(decl).unwrap().steps[0].candidates;
+    assert!(
+        candidates.contains(&" simp (rule assms)".to_string()),
+        "{candidates:?}"
     );
 }
 
@@ -402,6 +417,35 @@ fn isabelle_compares_the_order_of_the_goals_an_apply_leaves() {
     let goal = apply("(rule conjI)", "").goal;
     assert!(!goal.is_empty());
     assert!(apply("(rule conjI)", &goal).closes());
-    assert!(!apply("(rule conjI[rotated])", &goal).closes());
+    let rotated = apply("(rule conjI[rotated])", &goal);
+    assert_eq!(rotated.message, "leaves other subgoals", "{rotated:?}");
     assert!(!apply("(rule conjI) simp", "").closes());
+}
+
+#[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
+fn isabelle_loads_the_theories_of_a_session_one_after_another() {
+    let (alone, unused, file) = server("test", "Unused.thy");
+    drop(alone);
+    let dir = repo().join("test").display().to_string();
+    let mut command = vec![isabelle(), "xlint_server".into(), "-d".into(), dir];
+    // drop old document versions at once, as in a long run
+    command.extend(["-o".into(), "headless_prune_delay=1".into()]);
+    let mut prover = Server::start(&command).unwrap();
+    let files = prover.load_session("Linter_Example").unwrap();
+    assert_eq!(files.len(), 10, "{files:?}");
+    assert!(files.contains(&file), "{files:?}");
+
+    assert!(prover.load("/no/such/Theory.thy").is_err());
+    let oracles = files.iter().find(|f| f.ends_with("/Oracles.thy")).unwrap();
+    let loaded = prover.load(oracles).unwrap();
+    let found = findings(&mut prover, &Unused, &loaded, &options());
+    assert_eq!(names(&loaded, &found), ["o2", "o3"]);
+    assert!(prover.load(&files[0]).unwrap().decls.iter().all(|d| d.ok));
+    assert!(prover.native_lint("definitions", &options()).is_ok());
+
+    let loaded = prover.load(&file).unwrap();
+    assert_eq!(loaded.decls, unused.decls);
+    let found = findings(&mut prover, &Unused, &loaded, &options());
+    assert_eq!(names(&loaded, &found), ["u1", "u2", "u3", "u4", "u5"]);
 }

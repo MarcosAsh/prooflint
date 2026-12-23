@@ -1,6 +1,6 @@
 /* The Isabelle server of xlint, speaking xlint/src/protocol.rs as JSON lines on stdin and stdout.
-   It checks one theory in a headless PIDE session and answers each batch of questions as
-   overlays at once, like Pide.rounds. */
+   It checks a theory, or all of a session's, in a headless PIDE session and answers each batch of
+   questions as overlays at once, like Pide.rounds. */
 
 package isabelle.isabelle_linter
 
@@ -64,27 +64,17 @@ object Xlint_Server {
       case _ => ""
     }
 
-  def methods_range(step: Step): Text.Range =
-    Text.Range(step.cmd.body.head.range.start, step.cmd.body.last.range.stop)
-
   def steps(lemma: Lemma, options: Options): List[Step] =
     lemma.steps ::: (if (options.bool("faster_step_open")) lemma.open_steps else Nil)
-
-  /* A method after `by(simp)`, which has no space, needs parentheses. */
-  def spell(step: Step, method: String, offsets: Offsets): String = {
-    val touches = step.cmd.body.head.range.start == step.cmd.range.start + step.cmd.name.length
-    offsets.spell(if (touches && !method.startsWith("(")) "(" + method + ")" else method)
-  }
 
   /* A step is the methods of a command, so that candidates are methods too. A lemma that fails may
      have a `by` without methods, so it gets neither steps nor pieces. */
   def decl(key: String, lemma: Lemma, offsets: Offsets, options: Options): JSON.T = {
     val found =
       (if (lemma.ok) steps(lemma, options) else Nil).map { step =>
-        val range = methods_range(step)
-        JSON.Object("kind" -> step.kind, "text" -> offsets.source(range), "range" -> offsets.range(range),
+        JSON.Object("kind" -> step.kind, "text" -> offsets.source(step.range), "range" -> offsets.range(step.range),
           "line" -> lemma.line(step.cmd.range.start),
-          "candidates" -> Faster_Step.candidates(step).map(spell(step, _, offsets)))
+          "candidates" -> Faster_Step.candidates(step).map(method => offsets.spell(step.spaced(lemma.text, method))))
       }
     val pieces =
       (if (lemma.ok) lemma.pieces else Nil).map { piece =>
@@ -136,6 +126,10 @@ object Xlint_Server {
   final class Loaded(val offsets: Offsets, val decls: Map[String, Lemma], val snapshot: Document.Snapshot,
       val owner: Option[String], val checked: () => Pide.Checked, val expected: Set[String]) {
     val cmds = Cmd.read(snapshot.node)
+
+    def response(options: Options): JSON.Object.T =
+      JSON.Object("response" -> "loaded", "diagnostics" -> diagnostics, "commands" -> commands,
+        "decls" -> decls.toList.sortBy(_._2.start).map({ case (key, lemma) => decl(key, lemma, offsets, options) }))
 
     def diagnostics: List[JSON.T] = {
       val lines = Line.Document(offsets.text)
@@ -281,9 +275,10 @@ object Xlint_Server {
         Plan(key, serial, questions, { answers =>
           val subgoals = split.flatMap({ case (first, q) => Faster_Step.per_subgoal(step, first, answers(q.key)) })
           val simp = rules.flatMap(q => Faster_Step.simp_only(step, answers(q.key)))
-          val spent = questions.map(q => answers(q.key)).map(a => if (a.verdict == "timeout") run_ms else a.ms).sum
+          val spent = questions.map(q => answers(q.key).long("ms").getOrElse(run_ms)).sum
           answer(key, "closes", ms = List(spent),
-            suggestions = (subgoals.toList ::: simp.toList).map(spell(step, _, loaded.offsets)))
+            suggestions = (subgoals.toList ::: simp.toList)
+              .map(method => loaded.offsets.spell(step.spaced(lemma.text, method))))
         })
 
       case _ => Plan(key, serial, Nil, _ => answer(key, "unsupported", message = "not asked of Isabelle"))
@@ -368,11 +363,20 @@ object Xlint_Server {
             case Some("load") =>
               try {
                 val file = Path.explode(JSON.string(request, "file").getOrElse(error("Load without file")))
-                load(options, dirs, session_name, logic, file.absolute, progress) { (session, loaded) =>
-                  channel.send(JSON.Object("response" -> "loaded", "diagnostics" -> loaded.diagnostics,
-                    "commands" -> loaded.commands, "decls" -> loaded.decls.toList.sortBy(_._2.start)
-                    .map({ case (key, lemma) => decl(key, lemma, loaded.offsets, options) })))
-                  answer_questions(channel, session, loaded, options, dirs, progress)
+                load(options, dirs, session_name, logic, file.absolute, progress) { theories =>
+                  val loaded = theories.read(file.absolute)
+                  channel.send(loaded.response(options))
+                  answer_questions(channel, theories, Some(loaded), options, dirs, progress)
+                }
+                done = true
+              }
+              catch { case ERROR(message) => channel.error(message) }
+            case Some("load_session") =>
+              try {
+                val name = JSON.string(request, "session").getOrElse(error("Load without session"))
+                load_session(options, dirs, name, progress) { theories =>
+                  channel.send(JSON.Object("response" -> "session", "files" -> theories.names.map(_.path.absolute.implode)))
+                  answer_questions(channel, theories, None, options, dirs, progress)
                 }
                 done = true
               }
@@ -383,9 +387,11 @@ object Xlint_Server {
     }
   }
 
-  /* Answer the loaded file's questions until the input ends. */
-  private def answer_questions(channel: Channel, session: Headless.Session, loaded: Loaded,
+  /* Answer questions about the file loaded last until the input ends. */
+  private def answer_questions(channel: Channel, theories: Theories, first: Option[Loaded],
       options: Options, dirs: List[Path], progress: Progress): Unit = {
+    var current = first
+    def loaded: Loaded = current.getOrElse(error("Load a file first"))
     var done = false
     while (!done) {
       channel.next() match {
@@ -393,9 +399,20 @@ object Xlint_Server {
         case Some(request) =>
           JSON.string(request, "request") match {
             case Some("hello") => channel.send(hello)
+            case Some("load") =>
+              try {
+                current = None
+                val file = Path.explode(JSON.string(request, "file").getOrElse(error("Load without file")))
+                current = Some(theories.read(file.absolute))
+                channel.send(loaded.response(options))
+              }
+              catch { case ERROR(message) => channel.error(message) }
             case Some("lint") =>
-              val findings = check_lint(loaded, request, options, dirs, progress)
-              channel.send(JSON.Object("response" -> "findings", "findings" -> findings))
+              try {
+                val findings = check_lint(loaded, request, options, dirs, progress)
+                channel.send(JSON.Object("response" -> "findings", "findings" -> findings))
+              }
+              catch { case ERROR(message) => channel.error(message) }
             case Some("ask") =>
               val batch = new scala.collection.mutable.ListBuffer[JSON.T]
               var next: Option[JSON.T] = Some(request)
@@ -415,17 +432,56 @@ object Xlint_Server {
                     Plan(key, false, Nil, _ => answer(key, "fails", message = message))
                 })
               progress.echo("xlint_server: " + plans.length + " questions at once", verbose = true)
-              for (answer <- answer_batch(session, plans, progress))
+              for (answer <- answer_batch(theories.session, plans, progress))
                 channel.send(JSON.Object("response" -> "answer", "answer" -> answer))
-            case _ => channel.error("This server loads one file")
+            case _ => channel.error("This server has loaded its theories")
           }
       }
     }
   }
 
+  /* The checked theories that a client can load. The owner is their session, if they have one. */
+  final class Theories(val session: Headless.Session, hol: Boolean, structure: Sessions.Structure,
+      owner: Option[(String, Sessions.Deps)], result: Headless.Use_Theories_Result,
+      val names: List[Document.Node.Name], progress: Progress) {
+    /* Taken before any question, as PIDE prunes the checked version after that. */
+    private val state = session.get_state()
+
+    private lazy val expected: Set[String] =
+      result.nodes.flatMap({ case (name, _) =>
+        Diagnostic_Commands.expecting(Cmd.read(result.snapshot(name).node)) }).toSet
+
+    def read(file: Path): Loaded = {
+      val name =
+        names.find(_.path.canonical_file == file.canonical_file).getOrElse(error("Theory not loaded: " + file))
+      val snapshot = result.snapshot(name)
+      val offsets = new Offsets(File.read(file))
+      if (offsets.text != snapshot.node.source) error("The theory's text is not the file's: " + file)
+
+      val lemmas = Lemma.read(state, snapshot)
+      progress.echo(lemmas.count(_.ok).toString + " of " + lemmas.length + " lemmas check")
+      val decls = lemmas.map(lemma => (file.implode + ":" + offsets.byte(lemma.start)) -> lemma).toMap
+      lazy val checked = {
+        val downstream = owner match {
+          case Some((s, deps)) =>
+            val own = deps(s).proper_session_theories
+            new Downstream(() => Downstream.formal(offsets.text), () => {
+              val imports = own.map(n => n -> deps(s).known_theories(n.theory).imports.map(_._1)).toMap
+              Downstream.importers(imports, name).map(n => Downstream.formal(Symbol.encode(File.read(n.path)))) :::
+                Downstream.session_texts(structure, s, own.map(_.path))
+            })
+          case None => new Downstream(() => Downstream.formal(offsets.text), () => Nil)
+        }
+        val definitions = Lemma.definitions(state, snapshot, downstream)
+        Pide.Checked(session, lemmas, definitions, hol, file.dir, List(snapshot))
+      }
+      new Loaded(offsets, decls, snapshot, owner.map(_._1), () => checked, expected)
+    }
+  }
+
   /* Check the file in a session that has it among its theories, else on logic. */
   def load(options: Options, dirs: List[Path], session_name: Option[String], logic: String, file: Path,
-      progress: Progress)(body: (Headless.Session, Loaded) => Unit): Unit = {
+      progress: Progress)(body: Theories => Unit): Unit = {
     if (!file.is_file) error("No file " + file)
     val structure = Sessions.load_structure(options, dirs = dirs)
     val found =
@@ -449,34 +505,23 @@ object Xlint_Server {
 
     Pide.session(options, structure, parent, dirs, include, progress) { (session, hol) =>
       val result = Pide.use_theories(session, file.implode, List(theory), progress, master_dir = master_dir)
-      val name =
-        result.nodes.map(_._1).find(_.path.canonical_file == file.canonical_file)
-          .getOrElse(error("Theory not loaded: " + file))
-      val snapshot = result.snapshot(name)
-      val offsets = new Offsets(File.read(file))
-      if (offsets.text != snapshot.node.source) error("The theory's text is not the file's: " + file)
+      val names = result.nodes.map(_._1).filter(_.path.canonical_file == file.canonical_file)
+      body(new Theories(session, hol, structure, found.map(f => (f._1, f._3)), result, names, progress))
+    }
+  }
 
-      val lemmas = Lemma.read(session.get_state(), snapshot)
-      progress.echo(lemmas.count(_.ok).toString + " of " + lemmas.length + " lemmas check")
-      val decls = lemmas.map(lemma => (file.implode + ":" + offsets.byte(lemma.start)) -> lemma).toMap
-      val owner = found.map(_._1)
-      val expected = result.nodes.flatMap({ case (n, _) =>
-        Diagnostic_Commands.expecting(Cmd.read(result.snapshot(n).node)) }).toSet
-      lazy val checked = {
-        val downstream = found match {
-          case Some((s, _, deps)) =>
-            val own = deps(s).proper_session_theories
-            new Downstream(() => Downstream.formal(offsets.text), () => {
-              val imports = own.map(n => n -> deps(s).known_theories(n.theory).imports.map(_._1)).toMap
-              Downstream.importers(imports, name).map(n => Downstream.formal(Symbol.encode(File.read(n.path)))) :::
-                Downstream.session_texts(structure, s, own.map(_.path))
-            })
-          case None => new Downstream(() => Downstream.formal(offsets.text), () => Nil)
-        }
-        val definitions = Lemma.definitions(session.get_state(), snapshot, downstream)
-        Pide.Checked(session, lemmas, definitions, hol, file.dir, List(snapshot))
-      }
-      body(session, new Loaded(offsets, decls, snapshot, owner, () => checked, expected))
+  def load_session(options: Options, dirs: List[Path], name: String, progress: Progress)
+      (body: Theories => Unit): Unit = {
+    val structure = Sessions.load_structure(options, dirs = dirs)
+    val deps = Sessions.deps(structure.selection(name), progress = progress)
+    val own = deps(name).proper_session_theories.map(_.theory)
+    val parent = structure(name).parent.getOrElse("Pure")
+    val include = deps.sessions_structure.imports_topological_order
+
+    Pide.session(options, structure, parent, dirs, include, progress) { (session, hol) =>
+      val result = Pide.use_theories(session, name, own, progress)
+      val names = result.nodes.map(_._1).filter(node => own.contains(node.theory))
+      body(new Theories(session, hol, structure, Some((name, deps)), result, names, progress))
     }
   }
 
@@ -508,6 +553,7 @@ Usage: isabelle xlint_server [OPTIONS]
   headless PIDE session, then answer its questions about single lemmas, e.g.
 
     xlint -s "isabelle xlint_server -d DIR" FILE.thy
+    xlint -s "isabelle xlint_server -d DIR" -S SESSION
 """,
           "d:" -> (arg => dirs += Path.explode(arg)),
           "l:" -> (arg => logic = arg),

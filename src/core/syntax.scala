@@ -54,6 +54,10 @@ object Syntax {
     (name :: selection ::: attributes, rest)
   }
 
+  /* Without the document tags in front, as in `by %invisible simp`. */
+  def skip_tags(toks: List[Tok]): List[Tok] =
+    if (toks.headOption.exists(_.is("%"))) skip_tags(toks.drop(2)) else toks
+
   def take_group(toks: List[Tok], open: String, close: String): (List[Tok], List[Tok]) = {
     var depth = 0
     val closing = toks.indexWhere { t =>

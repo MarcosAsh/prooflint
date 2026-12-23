@@ -26,7 +26,7 @@ sealed case class Cmd(command: Command, offset: Int) {
     }
   }
 
-  def body: List[Tok] = tokens.drop(1)
+  def body: List[Tok] = Syntax.skip_tags(tokens.drop(1))
   def range: Text.Range = Text.Range(tokens.head.range.start, tokens.last.range.stop)
 
   /* The end of the whole span, with any formal comment after the last token. */
@@ -49,6 +49,16 @@ sealed case class Piece(kind: String, text: String, range: Text.Range, line: Int
 sealed case class Step(goal: Cmd, cmd: Cmd, methods: String, facts: List[String],
   split: Option[(String, String)] = None) {
   def kind: String = cmd.name
+  def range: Text.Range = Text.Range(cmd.body.head.range.start, cmd.body.last.range.stop)
+
+  /* The step's methods may touch the text around them, as in `by(simp)end`, where another method
+     needs a space. */
+  def spaced(text: String, method: String): String = {
+    def touches(i: Int): Boolean = text.isDefinedAt(i) && !Character.isWhitespace(text(i))
+    val before = if (touches(range.start - 1) && !method.startsWith("(")) " " else ""
+    val after = if (touches(range.stop) && !method.endsWith(")")) " " else ""
+    before + method + after
+  }
 }
 
 
@@ -78,8 +88,7 @@ sealed case class Lemma(theory: Document.Node.Name, text: String, lines: Line.Do
   def named(edited: String): String = {
     /* `private` and `qualified` come before the command's name. */
     val after = cmds.head.tokens.dropWhile(!_.is(cmds.head.name)).drop(1)
-    /* document tags, as in `theorem%important` */
-    val body = Iterator.iterate(after)(_.drop(2)).dropWhile(_.headOption.exists(_.is("%"))).next()
+    val body = Syntax.skip_tags(after)
     val rest = if (body.headOption.exists(_.is("("))) Syntax.take_group(body, "(", ")")._2 else body
     rest match {
       case n :: t :: _ if !n.is("[") && !Lemma.elements.exists(n.is) && (t.is(":") || t.is("[")) => edited

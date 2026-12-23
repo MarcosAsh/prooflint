@@ -29,7 +29,7 @@ patch -p1 < ~/dev/prooflint/etc/simpstats.patch
 echo -n Isabelle2026-simpstats > etc/ISABELLE_IDENTIFIER
 ```
 
-## Checking one theory with xlint
+## Checking a theory or session with xlint
 
 From the repository root, with the Isabelle component registered as above, run
 
@@ -37,6 +37,16 @@ From the repository root, with the Isabelle component registered as above, run
 (cd xlint && cargo build)
 xlint/target/debug/xlint -s "isabelle xlint_server -d test" -l unused test/Unused.thy
 ```
+
+To lint a whole session, name it with `-S`. Isabelle checks the session once, and xlint then goes
+through its theories one by one:
+
+```bash
+xlint/target/debug/xlint -s "isabelle xlint_server -d test" -S Linter_Example -l unused
+```
+
+With `-S`, `unused_imports` only runs if `-l` names it, since it checks the session again for each
+theory. To apply its fixes with `-F`, run it alone.
 
 Use the Isabelle2026 executable registered to this checkout. Add `-F` to apply fixes.
 For several theories, use `-j 1` to time proofs one file at a time.
