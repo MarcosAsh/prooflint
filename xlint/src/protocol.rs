@@ -46,9 +46,12 @@ pub struct Piece {
     pub whole: Option<Range>,
 }
 
-/// A proof step that closes its goal, like Isabelle's `by` or a terminal tactic.
+/// A proof step, like Isabelle's `by` or a terminal tactic. All but `apply` close their goal.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Step {
+    /// The Isabelle command: `by`, `apply` or `qed`. Empty for the other provers.
+    #[serde(default)]
+    pub kind: String,
     pub text: String,
     pub range: Range,
     pub line: usize,
@@ -133,7 +136,13 @@ pub enum Ask {
     /// Check the declaration again with the edits applied, from the state before it.
     Run { edits: Vec<Edit> },
     /// Run `text` on the goal of step number `step` in place of that step.
-    Step { step: usize, text: String },
+    /// If `goal` is given, the step must leave the goal with that digest.
+    Step {
+        step: usize,
+        text: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        goal: String,
+    },
     /// More candidates for the step, from the prover's own tools.
     Suggest { step: usize },
     /// The simplifier call number `call` restricted to the rules it used, as suggestions.
@@ -196,6 +205,9 @@ pub struct Answer {
     pub ms: Vec<u64>,
     #[serde(default)]
     pub message: String,
+    /// The digest of the goal that an `apply` left.
+    #[serde(default)]
+    pub goal: String,
     #[serde(default)]
     pub suggestions: Vec<String>,
     #[serde(default)]

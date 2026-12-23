@@ -92,7 +92,7 @@ fn write_log(
                     .collect();
                 format!("run {}", edits.join(" | "))
             }
-            Ask::Step { step, text } => format!("step {step} {text}"),
+            Ask::Step { step, text, .. } => format!("step {step} {text}"),
             Ask::Suggest { step } => format!("suggest {step} {}", answer.suggestions.join(" | ")),
             Ask::Narrow { call } => format!("narrow {call} {}", answer.suggestions.join(" | ")),
             Ask::Stats => {

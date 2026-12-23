@@ -53,6 +53,7 @@ pub fn file_steps(
                 let ask = Ask::Step {
                     step,
                     text: decl.steps[step].text.clone(),
+                    goal: String::new(),
                 };
                 let what = format!("{}:retime", row.offset);
                 let question = Question::new(decl, &what, ask, timeout_ms).timed(runs);

@@ -39,6 +39,9 @@ public option faster_step_speedup : real = 2
 public option faster_step_runs : int = 3
   -- "faster_step: the winner and the original are re-timed this many times; medians are compared"
 
+public option faster_step_open : bool = false
+  -- "faster_step: also try `apply` steps, whose replacement must leave the same subgoals, and `qed` with a method"
+
 public option faster_step_try0 : bool = false
   -- "faster_step: also run try0 on each step it searches and re-time try0's proof, for the question log (HOL only)"
 

@@ -235,22 +235,22 @@ fun register name check =
           in output instance verdict props end}
     | _ => NONE);
 
-(*N runs of f, each within RUN_MS, up to the first that does not close; the last goes to check.
+(*N runs of f, each within RUN_MS, up to the first that does not close; check gets the results, last first.
   runs is every run's ms. The overlay's own limit only guards all runs together.*)
 fun repeat n run_ms f check =
   let
     val limit = Time.fromMilliseconds (the (Int.fromString run_ms));
     fun runs ms = ("runs", space_implode "," (map string_of_int (rev ms)));
-    fun go k ms =
+    fun go k xs ms =
       let
         val (res, t) = timed limit f;
         val ms' = Time.toMilliseconds (#elapsed t) :: ms;
       in
         (case res of
-          Exn.Res x => if k > 1 then go (k - 1) ms' else check limit x ("closes", [runs ms'])
+          Exn.Res x => if k > 1 then go (k - 1) (x :: xs) ms' else check limit (x :: xs) ("closes", [runs ms'])
         | _ => (verdict res, runs ms' :: failure res))
       end;
-  in go (the (Int.fromString n)) [] end;
+  in go (the (Int.fromString n)) [] [] end;
 
 
 
@@ -297,25 +297,33 @@ val _ =
     end);
 
 (*linter_subgoals M C...: `apply M`, then each C on each subgoal alone; subI is the index of the
-  fastest C and msI its time, for the subgoals some C closes.*)
+  fastest C and msI its time, for the subgoals some C closes; ms is the time of the whole search.*)
 val _ =
   register "linter_subgoals" (fn limit => fn first :: closers => fn st =>
     let
-      val after = apply_text first (Toplevel.proof_of st);
-      val n = nsubgoals after;
-
-      fun subgoal i =
+      val start = Timing.start ();
+      fun subgoal after i =
         (case fastest limit closers (Proof.prefer i after) of
           SOME (j, t) => [("sub" ^ string_of_int i, string_of_int j), ms ("ms" ^ string_of_int i) (Time.toMilliseconds t)]
         | NONE => []);
-    in ("closes", ms "n" n :: maps subgoal (1 upto n)) end);
+    in
+      (case timed limit (fn () => apply_text first (Toplevel.proof_of st)) of
+        (Exn.Res after, _) =>
+          let
+            val n = nsubgoals after;
+            val found = maps (subgoal after) (1 upto n);
+          in ("closes", ms "n" n :: found @ times (Timing.result start)) end
+      | (res, t) => (verdict res, times t @ failure res))
+    end);
 
 (*linter_used_rules M: `by M`; rules are the simp rules and the facts named in M that its proof
   used, as names that parse here; subgoals counts the goals before it.*)
 val _ =
   register "linter_used_rules" (fn limit => fn [text] => fn st =>
-    ("closes",
-      [("rules", space_implode " " (Timeout.apply_physical limit (used_rules st text) ())),
-       ms "subgoals" (nsubgoals (Toplevel.proof_of st))]));
+    (case timed limit (used_rules st text) of
+      (Exn.Res rules, t) =>
+        ("closes",
+          [("rules", space_implode " " rules), ms "subgoals" (nsubgoals (Toplevel.proof_of st))] @ times t)
+    | (res, t) => (verdict res, times t @ failure res)));
 
 end;

@@ -48,6 +48,7 @@ fn a_step_is_scored_after_the_text_of_its_lemma() {
             stop: text.len(),
         },
         steps: vec![Step {
+            kind: "by".to_string(),
             text: "blast".to_string(),
             range: Range {
                 start: text.find("blast").unwrap(),

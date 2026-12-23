@@ -24,18 +24,27 @@ struct SlowStep<'a> {
 
 impl SlowStep<'_> {
     fn key(&self, what: &str) -> String {
-        format!("{}:{}:{what}", self.decl.key, self.step.range.start)
+        format!("{}:{}", self.decl.key, self.local(what))
+    }
+
+    /// An answer about an `apply` must not be taken for one about a `by` in the same place.
+    fn local(&self, what: &str) -> String {
+        let start = self.step.range.start;
+        match self.step.kind.as_str() {
+            "" | "by" => format!("{start}:{what}"),
+            kind => format!("{start}:{kind}:{what}"),
+        }
     }
 
     fn question(&self, what: &str, ask: Ask, timeout_ms: u64) -> Question {
-        let what = format!("{}:{what}", self.step.range.start);
-        Question::new(self.decl, &what, ask, timeout_ms)
+        Question::new(self.decl, &self.local(what), ask, timeout_ms)
     }
 
-    fn try_step(&self, what: &str, text: &str, timeout_ms: u64) -> Question {
+    fn try_step(&self, what: &str, text: &str, goal: &str, timeout_ms: u64) -> Question {
         let ask = Ask::Step {
             step: self.index,
             text: text.to_string(),
+            goal: goal.to_string(),
         };
         self.question(&format!("{what}{text}"), ask, timeout_ms)
     }
@@ -46,17 +55,20 @@ impl SlowStep<'_> {
 
     /// Time the step as written, then search if it is slow enough.
     fn check(&self) -> Search<Option<Faster>> {
-        let original = self.try_step("", &self.step.text, self.options.timeout_ms);
+        let original = self.try_step("", &self.step.text, "", self.options.timeout_ms);
         let original = self.answered(vec![original])?[0];
         if !original.closes() || original.median_ms() < self.options.faster_step_slow_ms {
             return Ok(None);
         }
-        self.search(original.median_ms())
+        if self.step.kind == "apply" && original.goal.is_empty() {
+            return Ok(None);
+        }
+        self.search(original)
     }
 
     /// Each candidate gets the original's time over the speed-up. The fastest is timed again,
     /// since the first times are noisy, and its declaration is checked whole with it.
-    fn search(&self, original_ms: u64) -> Search<Option<Faster>> {
+    fn search(&self, original: &Answer) -> Search<Option<Faster>> {
         let ask = Ask::Suggest { step: self.index };
         let suggest = self.question("suggest", ask, self.options.timeout_ms);
         let suggested = self.answered(vec![suggest])?[0];
@@ -67,8 +79,11 @@ impl SlowStep<'_> {
                 texts.push(text);
             }
         }
-        let limit = ((original_ms as f64 / self.options.faster_step_speedup) as u64).max(1);
-        let tries = texts.iter().map(|text| self.try_step("", text, limit));
+        let limit =
+            ((original.median_ms() as f64 / self.options.faster_step_speedup) as u64).max(1);
+        let tries = texts
+            .iter()
+            .map(|text| self.try_step("", text, &original.goal, limit));
         let tried = self.answered(tries.collect())?;
         let fastest = texts
             .iter()
@@ -77,14 +92,17 @@ impl SlowStep<'_> {
             .min_by_key(|(_, answer)| answer.median_ms());
         match fastest {
             None => Ok(None),
-            Some((text, _)) => self.confirm(text, original_ms),
+            Some((text, _)) => self.confirm(text, original),
         }
     }
 
     /// Each run gets twice the original's time.
-    fn confirm(&self, text: &str, original_ms: u64) -> Search<Option<Faster>> {
-        let limit = (original_ms * 2).max(1000);
-        let timing = |what, text| self.try_step(what, text, limit).timed(self.options.runs);
+    fn confirm(&self, text: &str, original: &Answer) -> Search<Option<Faster>> {
+        let limit = (original.median_ms() * 2).max(1000);
+        let timing = |what, text| {
+            self.try_step(what, text, &original.goal, limit)
+                .timed(self.options.runs)
+        };
         let whole = Ask::Run {
             edits: vec![self.edit(text)],
         };
@@ -203,9 +221,13 @@ impl Lint for FasterStep {
         searches(decls, answers, options)
             .filter_map(|s| {
                 let faster = s.check().ok().flatten()?;
+                let step = |text: &str| format!("{} {text}", s.step.kind).trim_start().to_string();
                 let message = format!(
                     "`{}` takes {} ms instead of {} ms for `{}`",
-                    faster.text, faster.after, faster.before, s.step.text
+                    step(&faster.text),
+                    faster.after,
+                    faster.before,
+                    step(&s.step.text)
                 );
                 Some(Finding {
                     lint: "faster_step".to_string(),

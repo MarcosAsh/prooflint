@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::Once;
 use xlint::lint::{Finding, Lint, Options};
 use xlint::lints::unused::Unused;
-use xlint::protocol::{Ask, Edit, File, Question};
+use xlint::protocol::{Ask, Decl, Edit, File, Question};
 use xlint::prover::{Prover, Server};
 use xlint::{fix, rounds};
 
@@ -23,6 +23,10 @@ fn isabelle() -> String {
 
 /// A server on the session directory `dir`, with `file` loaded.
 fn server(dir: &str, file: &str) -> (Server, File, String) {
+    server_with(dir, file, &[])
+}
+
+fn server_with(dir: &str, file: &str, options: &[&str]) -> (Server, File, String) {
     let home = Command::new(isabelle())
         .args(["getenv", "-b", "ISABELLE_LINTER_HOME"])
         .output()
@@ -51,7 +55,10 @@ fn server(dir: &str, file: &str) -> (Server, File, String) {
         );
     });
     let dir = repo().join(dir).display().to_string();
-    let command = [isabelle(), "xlint_server".into(), "-d".into(), dir.clone()];
+    let mut command = vec![isabelle(), "xlint_server".into(), "-d".into(), dir.clone()];
+    for option in options {
+        command.extend(["-o".to_string(), option.to_string()]);
+    }
     let mut server = Server::start(&command).unwrap();
     assert_eq!(server.hello().unwrap().prover, "isabelle");
     let file = Path::new(&dir).join(file).display().to_string();
@@ -259,7 +266,11 @@ fn isabelle_suggests_simp_only_with_the_rules_a_slow_simp_used() {
         range: decl.steps[0].range,
         text: text.clone(),
     }];
-    let step = Ask::Step { step: 0, text };
+    let step = Ask::Step {
+        step: 0,
+        text,
+        goal: String::new(),
+    };
     let answers = prover
         .ask(&[question("step", step), question("run", Ask::Run { edits })])
         .unwrap();
@@ -338,4 +349,59 @@ fn isabelle_removes_a_redundant_import_after_building_a_copy() {
         source.replace(" Base", "")
     );
     assert_eq!(std::fs::read_to_string(file).unwrap(), source);
+}
+
+#[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
+fn isabelle_replaces_apply_and_qed_steps() {
+    use xlint::lints::faster_step::FasterStep;
+    let (mut prover, loaded, _) = server_with(
+        "test",
+        "open_steps/Open_Steps.thy",
+        &["faster_step_open=true"],
+    );
+    assert!(loaded.decls.iter().all(|decl| decl.ok));
+    let found = findings(&mut prover, &FasterStep, &loaded, &options());
+    assert_eq!(
+        names(&loaded, &found),
+        [
+            "closes_one_goal",
+            "leaves_a_changed_goal",
+            "ends_with_a_method",
+            "ends_inside_a_proof"
+        ]
+    );
+}
+
+#[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
+fn isabelle_compares_the_order_of_the_goals_an_apply_leaves() {
+    let (mut prover, loaded, _) = server_with(
+        "test",
+        "open_steps/Open_Steps.thy",
+        &["faster_step_open=true"],
+    );
+    let two_goals = |d: &&Decl| d.name == "leaves_two_goals";
+    let decl = loaded.decls.iter().find(two_goals).unwrap();
+    let mut apply = |text: &str, goal: &str| {
+        let ask = Ask::Step {
+            step: 0,
+            text: text.to_string(),
+            goal: goal.to_string(),
+        };
+        let question = Question {
+            key: text.to_string(),
+            decl: decl.key.clone(),
+            ask,
+            timeout_ms: 60_000,
+            runs: 2,
+            serial: false,
+        };
+        prover.ask(&[question]).unwrap().remove(0)
+    };
+    let goal = apply("(rule conjI)", "").goal;
+    assert!(!goal.is_empty());
+    assert!(apply("(rule conjI)", &goal).closes());
+    assert!(!apply("(rule conjI[rotated])", &goal).closes());
+    assert!(!apply("(rule conjI) simp", "").closes());
 }

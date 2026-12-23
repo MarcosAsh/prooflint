@@ -39,3 +39,8 @@ session Linter_Parent_Client in "parent/client" = HOL +
     Linter_Parent_Lib
   theories
     Parent_Client
+
+session Linter_Open_Steps in open_steps = HOL +
+  description "faster_step on `apply` and `qed` (test/open_steps.py)."
+  theories
+    Open_Steps

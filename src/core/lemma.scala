@@ -44,9 +44,12 @@ object Cmd {
 sealed case class Piece(kind: String, text: String, range: Text.Range, line: Int,
   whole: Option[Text.Range] = None)
 
-/* A `by` step, whose goal is the state after the command before it; split is `by M1 M2` as (M1, M2). */
+/* A `by`, `apply` or `qed` step, whose goal is the state after the command before it; split is
+   `by M1 M2` as (M1, M2). */
 sealed case class Step(goal: Cmd, cmd: Cmd, methods: String, facts: List[String],
-  split: Option[(String, String)] = None)
+  split: Option[(String, String)] = None) {
+  def kind: String = cmd.name
+}
 
 
 /* A lemma, or a single command like `datatype` for the definition lints. */
@@ -113,11 +116,16 @@ sealed case class Lemma(theory: Document.Node.Name, text: String, lines: Line.Do
 
   /* `by` steps */
 
-  lazy val steps: List[Step] =
-    for ((goal, cmd) <- cmds.zip(cmds.tail) if cmd.name == "by") yield {
+  lazy val steps: List[Step] = steps_of(Set("by"))
+
+  /* `apply` steps, and `qed` with a method. */
+  lazy val open_steps: List[Step] = steps_of(Set("apply", "qed"))
+
+  private def steps_of(kinds: Set[String]): List[Step] =
+    for ((goal, cmd) <- cmds.zip(cmds.tail) if kinds(cmd.name) && cmd.body.nonEmpty) yield {
       val methods = text.substring(cmd.body.head.range.start, cmd.body.last.range.stop).nn
       val facts = Syntax.method_facts(cmd.body).map(_.map(_.source).mkString)
-      Step(goal, cmd, methods, facts, split(cmd.body))
+      Step(goal, cmd, methods, facts, if (cmd.name == "by") split(cmd.body) else None)
     }
 
   private def split(body: List[Tok]): Option[(String, String)] = {

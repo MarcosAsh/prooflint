@@ -14,6 +14,8 @@ struct Fake {
     ms: HashMap<&'static str, u64>,
     suggestions: Vec<String>,
     suggest_ms: u64,
+    /// The goal each text leaves, for `apply` steps.
+    goals: HashMap<&'static str, &'static str>,
     broken: &'static str,
 }
 
@@ -72,10 +74,15 @@ impl Fake {
                 answer.suggestions = self.suggestions.clone();
                 answer.ms = vec![self.suggest_ms];
             }
-            Ask::Step { text, .. } => match self.ms.get(text.as_str()) {
+            Ask::Step { text, goal, .. } => match self.ms.get(text.as_str()) {
+                Some(_) if !goal.is_empty() && self.goals[text.as_str()] != goal => {
+                    answer.verdict = "fails".to_string()
+                }
                 Some(&ms) if ms <= question.timeout_ms => {
                     answer.verdict = "closes".to_string();
                     answer.ms = vec![ms; question.runs as usize];
+                    let goal = self.goals.get(text.as_str());
+                    answer.goal = goal.unwrap_or(&"").to_string();
                 }
                 Some(_) => answer.verdict = "timeout".to_string(),
                 None => answer.verdict = "fails".to_string(),
@@ -102,6 +109,7 @@ fn fake(ms: &[(&'static str, u64)]) -> Fake {
         ms: ms.iter().copied().collect(),
         suggestions: Vec::new(),
         suggest_ms: 0,
+        goals: HashMap::new(),
         broken: "",
     }
 }
@@ -195,4 +203,19 @@ fn the_time_of_suggestions_counts_towards_the_budget() {
         answers.keys().filter(|k| k.ends_with(":suggest")).count()
     };
     assert_eq!((searched(0), searched(5000)), (2, 1));
+}
+
+#[test]
+fn an_apply_has_to_leave_the_same_goal() {
+    let mut prover = fake(&[("slow", 4000), ("quick", 900), ("quicker", 300)]);
+    prover.goals = HashMap::from([("slow", "left"), ("quick", "left"), ("quicker", "closed")]);
+    let mut decls = prover.load("T").unwrap().decls;
+    decls[0].steps[0].kind = "apply".to_string();
+    let options = Options::default();
+    let answers = rounds::run(&mut prover, &FasterStep, &decls, &options, None).unwrap();
+    let findings = FasterStep.report(&decls, &answers, &options);
+    assert_eq!(
+        findings[0].message,
+        "`apply quick` takes 900 ms instead of 4000 ms for `apply slow`"
+    );
 }

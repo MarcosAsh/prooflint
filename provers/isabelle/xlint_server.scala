@@ -67,15 +67,24 @@ object Xlint_Server {
   def methods_range(step: Step): Text.Range =
     Text.Range(step.cmd.body.head.range.start, step.cmd.body.last.range.stop)
 
-  /* A step is the methods of a `by`, so that candidates are methods too. A lemma that fails may
+  def steps(lemma: Lemma, options: Options): List[Step] =
+    lemma.steps ::: (if (options.bool("faster_step_open")) lemma.open_steps else Nil)
+
+  /* A method after `by(simp)`, which has no space, needs parentheses. */
+  def spell(step: Step, method: String, offsets: Offsets): String = {
+    val touches = step.cmd.body.head.range.start == step.cmd.range.start + step.cmd.name.length
+    offsets.spell(if (touches && !method.startsWith("(")) "(" + method + ")" else method)
+  }
+
+  /* A step is the methods of a command, so that candidates are methods too. A lemma that fails may
      have a `by` without methods, so it gets neither steps nor pieces. */
-  def decl(key: String, lemma: Lemma, offsets: Offsets): JSON.T = {
-    val steps =
-      (if (lemma.ok) lemma.steps else Nil).map { step =>
+  def decl(key: String, lemma: Lemma, offsets: Offsets, options: Options): JSON.T = {
+    val found =
+      (if (lemma.ok) steps(lemma, options) else Nil).map { step =>
         val range = methods_range(step)
-        JSON.Object("text" -> offsets.source(range), "range" -> offsets.range(range),
+        JSON.Object("kind" -> step.kind, "text" -> offsets.source(range), "range" -> offsets.range(range),
           "line" -> lemma.line(step.cmd.range.start),
-          "candidates" -> Faster_Step.candidates(step).map(offsets.spell))
+          "candidates" -> Faster_Step.candidates(step).map(spell(step, _, offsets)))
       }
     val pieces =
       (if (lemma.ok) lemma.pieces else Nil).map { piece =>
@@ -84,7 +93,7 @@ object Xlint_Server {
       }
     JSON.Object("key" -> key, "name" -> lemma_name(lemma), "kind" -> "theorem", "ok" -> lemma.ok,
       "range" -> offsets.range(Text.Range(lemma.start, lemma.stop)), "line" -> lemma.line,
-      "steps" -> steps, "pieces" -> pieces)
+      "steps" -> found, "pieces" -> pieces)
   }
 
   /* The session that has the file among its own theories, if any, from those whose directories
@@ -111,8 +120,8 @@ object Xlint_Server {
   type Answer = JSON.T
 
   def answer(key: String, verdict: String, ms: List[Long] = Nil, message: String = "",
-      suggestions: List[String] = Nil): Answer =
-    JSON.Object("key" -> key, "verdict" -> verdict, "ms" -> ms, "message" -> message,
+      suggestions: List[String] = Nil, goal: String = ""): Answer =
+    JSON.Object("key" -> key, "verdict" -> verdict, "ms" -> ms, "message" -> message, "goal" -> goal,
       "suggestions" -> suggestions)
 
   /* An xlint question as the overlays that answer it. */
@@ -122,7 +131,7 @@ object Xlint_Server {
   def timed(key: String, answer: Pide.Answer): Answer =
     Xlint_Server.answer(key, answer.verdict,
       ms = answer.get("runs").toList.flatMap(Library.space_explode(',', _)).flatMap(Value.Long.unapply),
-      message = answer.get("message").getOrElse(""))
+      message = answer.get("message").getOrElse(""), goal = answer.get("goal").getOrElse(""))
 
   final class Loaded(val offsets: Offsets, val decls: Map[String, Lemma], val snapshot: Document.Snapshot,
       val owner: Option[String], val checked: () => Pide.Checked, val expected: Set[String]) {
@@ -206,7 +215,7 @@ object Xlint_Server {
   }
 
   /* Overlays are keyed by tag, as a client key may look like another's internal one. */
-  def plan(loaded: Loaded, question: JSON.T, tag: String): Plan = {
+  def plan(loaded: Loaded, question: JSON.T, tag: String, options: Options): Plan = {
     def get[A](name: String, value: (JSON.T, String) => Option[A]): A =
       value(question, name).getOrElse(error("Question without " + name))
     val key = get("key", JSON.string)
@@ -215,7 +224,7 @@ object Xlint_Server {
     val run_ms = get("timeout_ms", JSON.long) max 1L
     val serial = JSON.bool(question, "serial").getOrElse(false)
     val lemma = loaded.decls.getOrElse(get("decl", JSON.string), error("Unknown declaration"))
-    def step: Step = lemma.steps.lift(get("step", JSON.int)).getOrElse(error("Unknown step"))
+    def step: Step = steps(lemma, options).lift(get("step", JSON.int)).getOrElse(error("Unknown step"))
 
     /* Each run gets the time limit, so the overlay gets all of them. */
     def repeated(function: String, at: Command, texts: String*): Plan = {
@@ -249,7 +258,12 @@ object Xlint_Server {
         })
 
       case "step" =>
-        repeated("linter_try_runs", step.goal.command, Symbol.encode(get("text", JSON.string)))
+        val methods = Symbol.encode(get("text", JSON.string))
+        if (step.kind == "by") repeated("linter_try_runs", step.goal.command, methods)
+        else {
+          val goal = JSON.string(question, "goal").getOrElse("")
+          repeated("linter_open_runs", step.goal.command, step.kind, methods, goal)
+        }
 
       /* The per-subgoal and `simp only:` edits of Faster_Step. */
       case "suggest" =>
@@ -260,11 +274,16 @@ object Xlint_Server {
           step.split.map({ case (first, _) =>
             first -> query("subgoals", "linter_subgoals", first :: Faster_Step.subgoal_closers(step)) })
         val rules =
-          if (Faster_Step.uses_simp(step)) Some(query("rules", "linter_used_rules", List(step.methods))) else None
-        Plan(key, serial, split.map(_._2).toList ::: rules.toList, { answers =>
+          if (step.kind == "by" && Faster_Step.uses_simp(step))
+            Some(query("rules", "linter_used_rules", List(step.methods)))
+          else None
+        val questions = split.map(_._2).toList ::: rules.toList
+        Plan(key, serial, questions, { answers =>
           val subgoals = split.flatMap({ case (first, q) => Faster_Step.per_subgoal(step, first, answers(q.key)) })
           val simp = rules.flatMap(q => Faster_Step.simp_only(step, answers(q.key)))
-          answer(key, "closes", suggestions = (subgoals.toList ::: simp.toList).map(loaded.offsets.spell))
+          val spent = questions.map(q => answers(q.key)).map(a => if (a.verdict == "timeout") run_ms else a.ms).sum
+          answer(key, "closes", ms = List(spent),
+            suggestions = (subgoals.toList ::: simp.toList).map(spell(step, _, loaded.offsets)))
         })
 
       case _ => Plan(key, serial, Nil, _ => answer(key, "unsupported", message = "not asked of Isabelle"))
@@ -352,7 +371,7 @@ object Xlint_Server {
                 load(options, dirs, session_name, logic, file.absolute, progress) { (session, loaded) =>
                   channel.send(JSON.Object("response" -> "loaded", "diagnostics" -> loaded.diagnostics,
                     "commands" -> loaded.commands, "decls" -> loaded.decls.toList.sortBy(_._2.start)
-                    .map({ case (key, lemma) => decl(key, lemma, loaded.offsets) })))
+                    .map({ case (key, lemma) => decl(key, lemma, loaded.offsets, options) })))
                   answer_questions(channel, session, loaded, options, dirs, progress)
                 }
                 done = true
@@ -389,7 +408,7 @@ object Xlint_Server {
                 else { channel.push_back(ask); next = None }
               }
               val plans = batch.toList.zipWithIndex.map((question, i) =>
-                try plan(loaded, question, i.toString)
+                try plan(loaded, question, i.toString, options)
                 catch {
                   case ERROR(message) =>
                     val key = JSON.string(question, "key").getOrElse("")

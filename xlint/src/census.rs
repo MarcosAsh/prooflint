@@ -76,6 +76,7 @@ pub fn file_rows(
             let ask = Ask::Step {
                 step: *i,
                 text: step.text.clone(),
+                goal: String::new(),
             };
             let what = format!("{}:census", step.range.start);
             Question::new(decl, &what, ask, timeout_ms).timed(1)

@@ -1,4 +1,4 @@
-/* The faster_step lint: a `by` step that another method proves several times faster. Edits
+/* The faster_step lint: a step that another method does several times faster. Edits
    come from standard methods, the step's own facts, its subgoals and the simp rules it used. */
 
 package isabelle.isabelle_linter
@@ -26,21 +26,27 @@ object Faster_Step extends Lint {
   def candidates(step: Step): List[String] = {
     val swaps =
       step.split match {
-        case Some((first, _)) => closing(step, first)
+        case Some((first, _)) => closing(step).map(first + " " + _)
+        case None if step.kind == "qed" => closing(step) ::: whole(step)
+        case None if step.kind == "apply" => clarifying(step) ::: whole(step)
         case None => whole(step)
       }
     (swaps ::: dropping(step)).filterNot(_ == step.methods).distinct
   }
 
-  /* Keep `induction` or `cases`, change what closes the subgoals. */
-  def closing(step: Step, first: String): List[String] = {
+  /* `apply` often only simplifies the goal. */
+  def clarifying(step: Step): List[String] =
+    "clarsimp" :: (if (step.facts.isEmpty) Nil else List("(clarsimp simp: " + step.facts.mkString(" ") + ")"))
+
+  /* Methods for all the subgoals that `induction`, `cases` or a structured proof leaves. */
+  def closing(step: Step): List[String] = {
     val facts = step.facts.mkString(" ")
     val with_facts =
       if (facts.isEmpty) Nil
       else List("(simp_all add: " + facts + ")", "(auto simp: " + facts + ")",
         "((fastforce simp: " + facts + ")+)", "((force simp: " + facts + ")+)")
 
-    (with_facts ::: closers).map(first + " " + _)
+    with_facts ::: closers
   }
 
   def whole(step: Step): List[String] = fact_methods(step) ::: methods
@@ -111,10 +117,11 @@ object Faster_Step extends Lint {
 
   /* Per step: time it as written, then search for a faster method if it is slow enough. */
   def check(lemma: Lemma, step: Step, answers: Pide.Answers, options: Options): Result = {
-    val original = try_by(lemma, step, step.methods, Time.seconds(options.real("linter_timeout")))
+    val original = attempt(lemma, step, step.methods, Time.seconds(options.real("linter_timeout")))
     answers.get(original.key) match {
       case None => Left(List(original))
       case Some(answer) if !answer.closes || answer.ms < options.real("faster_step_slow") * 1000 => Right(None)
+      case Some(answer) if step.kind == "apply" && answer.get("goal").isEmpty => Right(None)
       case Some(answer) => search(lemma, step, answer, answers, options)
     }
   }
@@ -125,11 +132,14 @@ object Faster_Step extends Lint {
       options: Options): Result = {
     val limit = Time.ms((original.ms / options.real("faster_step_speedup")).toLong max 1L)
     val split = step.split.map({ case (first, _) => first -> subgoals(lemma, step, first, limit) })
-    val rules = if (uses_simp(step)) Some(used_rules(lemma, step, options)) else None
-    val try0_question = if (options.bool("faster_step_try0")) Some(try0(lemma, step, options)) else None
-    val tries = edits(step, split, rules, answers).map(method => method -> try_by(lemma, step, method, limit))
+    val closes = step.kind == "by"
+    val rules = if (closes && uses_simp(step)) Some(used_rules(lemma, step, options)) else None
+    val try0_question = if (closes && options.bool("faster_step_try0")) Some(try0(lemma, step, options)) else None
+    val goal = original.get("goal").getOrElse("")
+    val tries =
+      edits(step, split, rules, answers).map(method => method -> attempt(lemma, step, method, limit, goal))
     val (exhaustive_sources, exhaustive_tries) =
-      if (options.bool("faster_step_exhaustive")) exhaustive(lemma, step, split, rules, original, answers, options)
+      if (closes && options.bool("faster_step_exhaustive")) exhaustive(lemma, step, split, rules, original, answers, options)
       else (Nil, Nil)
     val missing =
       (split.map(_._2).toList ::: rules.toList ::: try0_question.toList ::: tries.map(_._2) :::
@@ -165,7 +175,7 @@ object Faster_Step extends Lint {
     }
   }
 
-  private def edit(step: Step, method: String): (Text.Range, String) = step.cmd.range -> ("by " + method)
+  private def edit(step: Step, method: String): (Text.Range, String) = step.cmd.range -> (step.kind + " " + method)
 
   /* The whole lemma with the step's edit, which also checks it for new oracles. */
   private def edited(lemma: Lemma, step: Step, method: String, options: Options): Pide.Question =
@@ -178,7 +188,7 @@ object Faster_Step extends Lint {
       options: Options): Pide.Question = {
     val runs = options.int("faster_step_runs").toString
     Pide.Question(key(lemma, step, mark + method), lemma.theory, step.goal.command, "linter_time",
-      List(runs, step.methods, method), Time.ms(original.ms * 2 max Pide.min_limit_ms), serial = true)
+      List(runs, step.kind, step.methods, method), Time.ms(original.ms * 2 max Pide.min_limit_ms), serial = true)
   }
 
   private def faster(method: String, timing: Pide.Answer, options: Options): Option[Faster] =
@@ -208,10 +218,15 @@ object Faster_Step extends Lint {
       List(step.methods), Time.seconds(options.real("linter_timeout")))
 
   private def key(lemma: Lemma, step: Step, what: String): String =
-    lemma.key + ":" + step.cmd.offset + ":" + what
+    lemma.key + ":" + step.cmd.offset + ":" + (if (step.kind == "by") "" else step.kind + ":") + what
 
-  private def try_by(lemma: Lemma, step: Step, methods: String, timeout: Time): Pide.Question =
-    Pide.Question(key(lemma, step, methods), lemma.theory, step.goal.command, "linter_try", List(methods), timeout)
+  /* An `apply` must leave the goal with this digest, if there is one. */
+  private def attempt(lemma: Lemma, step: Step, methods: String, timeout: Time, goal: String = ""): Pide.Question = {
+    val (function, args) =
+      if (step.kind == "by") ("linter_try", List(methods))
+      else ("linter_try_open", List(step.kind, methods, goal))
+    Pide.Question(key(lemma, step, methods), lemma.theory, step.goal.command, function, args, timeout)
+  }
 
 
   /* The exhaustive baseline, for the question log: every edit of every operator whatever the step's
@@ -271,21 +286,24 @@ object Faster_Step extends Lint {
 
   /* lint interface */
 
+  private def steps(lemma: Lemma, options: Options): List[Step] =
+    lemma.steps ::: (if (options.bool("faster_step_open")) lemma.open_steps else Nil)
+
   def ask(lemmas: List[Lemma], answers: Pide.Answers, options: Options): List[Pide.Question] =
     for {
       lemma <- lemmas
-      step <- lemma.steps
+      step <- steps(lemma, options)
       question <- check(lemma, step, answers, options).left.getOrElse(Nil)
     } yield question
 
   def report(lemmas: List[Lemma], answers: Pide.Answers, options: Options): List[Finding] =
     for {
       lemma <- lemmas
-      step <- lemma.steps
+      step <- steps(lemma, options)
       faster <- check(lemma, step, answers, options).toOption.flatten.toList
     } yield {
-      val message = "`by " + faster.method + "` takes " + faster.medians.after + " ms instead of " +
-        faster.medians.before + " ms for `by " + step.methods + "`"
+      val message = "`" + step.kind + " " + faster.method + "` takes " + faster.medians.after + " ms instead of " +
+        faster.medians.before + " ms for `" + step.kind + " " + step.methods + "`"
       val change = edit(step, faster.method)
       Finding(name, lemma, lemma.line(step.cmd.range.start), message, Some(lemma.replace_all(List(change))),
         Some(change))

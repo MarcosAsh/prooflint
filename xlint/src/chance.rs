@@ -31,7 +31,7 @@ static TWO_METHODS: LazyLock<Regex> =
 
 pub fn add_scores(text: &str, decls: &mut [Decl]) {
     for decl in decls {
-        for step in &mut decl.steps {
+        for step in decl.steps.iter_mut().filter(|step| step.kind == "by") {
             let before = text.get(decl.range.start..step.range.start);
             step.score = before.map(|before| {
                 let before = before.trim_end().trim_end_matches("by");
