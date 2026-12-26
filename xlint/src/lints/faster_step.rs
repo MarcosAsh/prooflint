@@ -7,6 +7,18 @@ use std::collections::BTreeMap;
 
 pub struct FasterStep;
 
+/// Candidates tried at once under a time limit.
+const WIDTH: usize = 6;
+
+/// A server need not send the time of a question that ran out of it.
+fn elapsed(answer: &Answer, limit: u64) -> u64 {
+    if answer.ms.is_empty() && matches!(answer.verdict.as_str(), "timeout" | "unanswered") {
+        limit
+    } else {
+        answer.ms.iter().sum::<u64>().min(limit)
+    }
+}
+
 /// The replacement, with the median ms of the step as written and of it.
 struct Faster {
     text: String,
@@ -69,30 +81,64 @@ impl SlowStep<'_> {
     /// Each candidate gets the original's time over the speed-up. The fastest is timed again,
     /// since the first times are noisy, and its declaration is checked whole with it.
     fn search(&self, original: &Answer) -> Search<Option<Faster>> {
-        let ask = Ask::Suggest { step: self.index };
-        let suggest = self.question("suggest", ask, self.options.timeout_ms);
-        let suggested = self.answered(vec![suggest])?[0];
+        match self.fastest(original)? {
+            None => Ok(None),
+            Some(text) => self.confirm(text, original),
+        }
+    }
 
+    /// The fastest candidate found before the step's time runs out. The prover's own suggestions
+    /// are tried last, as finding them can take longer than the step itself.
+    fn fastest(&self, original: &Answer) -> Search<Option<&str>> {
+        let (mut left, width) = match self.options.faster_step_limit_ms {
+            0 => (u64::MAX, usize::MAX),
+            limit => (limit, WIDTH),
+        };
+        let limit =
+            ((original.median_ms() as f64 / self.options.faster_step_speedup) as u64).max(1);
         let mut texts: Vec<&String> = Vec::new();
-        for text in self.step.candidates.iter().chain(&suggested.suggestions) {
+        self.add_new(&mut texts, &self.step.candidates);
+        let mut next = 0;
+        let mut suggested = false;
+        let mut best: Option<(&String, u64)> = None;
+        while left > 0 && (next < texts.len() || !suggested) {
+            let wave: Vec<&String> = texts[next..].iter().take(width).copied().collect();
+            let mut questions: Vec<Question> = wave
+                .iter()
+                .map(|text| self.try_step("", text, &original.goal, limit.min(left)))
+                .collect();
+            if !suggested {
+                let ask = Ask::Suggest { step: self.index };
+                questions.push(self.question("suggest", ask, self.options.timeout_ms.min(left)));
+            }
+            let limits: Vec<u64> = questions.iter().map(|q| q.timeout_ms).collect();
+            let answers = self.answered(questions)?;
+
+            for (text, answer) in wave.iter().zip(&answers) {
+                let ms = answer.median_ms();
+                if answer.closes() && best.is_none_or(|(_, fastest)| ms < fastest) {
+                    best = Some((text, ms));
+                }
+            }
+            if !suggested {
+                self.add_new(&mut texts, &answers[wave.len()].suggestions);
+                suggested = true;
+            }
+            let elapsed = answers
+                .iter()
+                .zip(limits)
+                .map(|(a, limit)| elapsed(a, limit));
+            left = left.saturating_sub(elapsed.max().unwrap_or(0));
+            next += wave.len();
+        }
+        Ok(best.map(|(text, _)| text.as_str()))
+    }
+
+    fn add_new<'b>(&self, texts: &mut Vec<&'b String>, more: &'b [String]) {
+        for text in more {
             if *text != self.step.text && !texts.contains(&text) {
                 texts.push(text);
             }
-        }
-        let limit =
-            ((original.median_ms() as f64 / self.options.faster_step_speedup) as u64).max(1);
-        let tries = texts
-            .iter()
-            .map(|text| self.try_step("", text, &original.goal, limit));
-        let tried = self.answered(tries.collect())?;
-        let fastest = texts
-            .iter()
-            .zip(tried)
-            .filter(|(_, answer)| answer.closes())
-            .min_by_key(|(_, answer)| answer.median_ms());
-        match fastest {
-            None => Ok(None),
-            Some((text, _)) => self.confirm(text, original),
         }
     }
 

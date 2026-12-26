@@ -37,6 +37,9 @@ pub struct Options {
     pub faster_step_slow_ms: u64,
     /// How many times faster a step's replacement has to be.
     pub faster_step_speedup: f64,
+    /// `faster_step` searches a step for this many ms, then takes the fastest replacement found
+    /// so far, 0 for no limit. Timing that one again comes on top.
+    pub faster_step_limit_ms: u64,
     /// `faster_step` starts no more searches after this many ms of prover time, 0 for no limit.
     pub faster_step_budget_ms: u64,
     /// `simp_hygiene` reports a rule once the file's proofs try it this often.
@@ -59,6 +62,7 @@ impl Default for Options {
             unused_ahead: 4,
             faster_step_slow_ms: 1000,
             faster_step_speedup: 2.0,
+            faster_step_limit_ms: 10_000,
             faster_step_budget_ms: 0,
             simp_hygiene_min: 100,
             simp_scope_slow_ms: 1000,
@@ -87,6 +91,7 @@ impl Options {
             "unused_ahead" => self.unused_ahead = parsed(name, value)?,
             "faster_step_slow_ms" => self.faster_step_slow_ms = parsed(name, value)?,
             "faster_step_speedup" => self.faster_step_speedup = parsed(name, value)?,
+            "faster_step_limit_ms" => self.faster_step_limit_ms = parsed(name, value)?,
             "faster_step_budget_ms" => self.faster_step_budget_ms = parsed(name, value)?,
             "simp_hygiene_min" => self.simp_hygiene_min = parsed(name, value)?,
             "simp_scope_slow_ms" => self.simp_scope_slow_ms = parsed(name, value)?,

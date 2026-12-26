@@ -219,3 +219,49 @@ fn an_apply_has_to_leave_the_same_goal() {
         "`apply quick` takes 900 ms instead of 4000 ms for `apply slow`"
     );
 }
+
+/// The replacement found for a step of 8 s, whose candidates get 4 s each, six at a time.
+fn limited(prover: &mut Fake, candidates: &[&str], limit_ms: u64) -> Option<String> {
+    let mut decls = prover.load("T").unwrap().decls;
+    decls[0].steps[0].candidates = candidates.iter().map(|c| c.to_string()).collect();
+    let options = Options {
+        faster_step_limit_ms: limit_ms,
+        ..Options::default()
+    };
+    let answers = rounds::run(prover, &FasterStep, &decls, &options, None).unwrap();
+    let findings = FasterStep.report(&decls, &answers, &options);
+    findings.first().map(|f| f.edits[0].text.clone())
+}
+
+#[test]
+fn the_fastest_so_far_is_reported_when_the_time_runs_out() {
+    let candidates = ["quick", "a", "b", "c", "d", "e", "quicker"];
+    let found = |limit_ms| {
+        let mut prover = fake(&[("slow", 8000), ("quick", 3000), ("quicker", 300)]);
+        limited(&mut prover, &candidates, limit_ms).unwrap()
+    };
+    assert_eq!(found(3000), "quick");
+    assert_eq!(found(3300), "quicker");
+    assert_eq!(found(0), "quicker");
+}
+
+#[test]
+fn a_try_gets_no_more_than_the_time_left() {
+    let candidates = ["stuck", "a", "b", "c", "d", "e", "late"];
+    let found = |late| {
+        let mut prover = fake(&[("slow", 8000), ("stuck", 60_000), ("late", late)]);
+        limited(&mut prover, &candidates, 5000)
+    };
+    assert_eq!(found(900).as_deref(), Some("late"));
+    assert_eq!(found(1100), None);
+}
+
+#[test]
+fn slow_suggestions_do_not_keep_the_candidates_from_being_tried() {
+    let mut prover = fake(&[("slow", 8000), ("quick", 100)]);
+    prover.suggest_ms = 60_000;
+    assert_eq!(
+        limited(&mut prover, &["quick"], 10_000).as_deref(),
+        Some("quick")
+    );
+}
