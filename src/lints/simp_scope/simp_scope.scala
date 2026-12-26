@@ -256,7 +256,7 @@ object Simp_Scope extends Lint {
   /* A theory's [simp] declarations, each as a target of one command. */
   private def declaration_targets(snapshot: Document.Snapshot): List[Lemma] = {
     val text = snapshot.node.source
-    val lines = Line.Document(text)
+    val lines = Lines(text)
     val cmds = Cmd.read(snapshot.node)
     for {
       (cmd, i) <- cmds.zipWithIndex

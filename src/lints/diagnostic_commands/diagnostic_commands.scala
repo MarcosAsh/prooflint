@@ -104,7 +104,7 @@ object Diagnostic_Commands extends Lint {
   private def read_theory(snapshot: Document.Snapshot, cmds: List[Cmd], lemmas: List[Lemma],
       expected: Set[String]): List[Finding] = {
     val text = snapshot.node.source
-    lazy val lines = Line.Document(text)
+    lazy val lines = Lines(text)
     for ((cmd, i) <- cmds.zipWithIndex if i > 0 && diagnostic(cmd)) yield {
       val lemma =
         lemmas.find(_.cmds.exists(_.command.id == cmd.command.id))
@@ -133,7 +133,7 @@ object Diagnostic_Commands extends Lint {
   /* The command's first line, cut short. */
   private def short(lemma: Lemma, cmd: Cmd): String = {
     val source = cmd.range.substring(lemma.text)
-    val line = source.takeWhile(_ != '\n')
+    val line = Library.trim_line(source.takeWhile(_ != '\n'))
     if (line.length > 60) line.take(57) + "..." else if (line.length < source.length) line + " ..." else line
   }
 

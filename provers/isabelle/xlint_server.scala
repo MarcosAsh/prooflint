@@ -44,14 +44,33 @@ object Xlint_Server {
     /* Prover text for the file, with raw characters if the file has any. */
     def spell(s: String): String = if (raw) Symbol.decode(s) else s
 
-    def offset(byte: Long): Text.Offset = {
+    /* The first offset at or after the byte. */
+    private def offset(byte: Int): Text.Offset = {
       var (low, high) = (0, bytes.length)
       while (low < high) {
         val mid = (low + high) / 2
         if (bytes(mid) < byte) low = mid + 1 else high = mid
       }
-      if (low < bytes.length && bytes(low) == byte) low
-      else error("Byte " + byte + " is not the start of a symbol")
+      low
+    }
+
+    private def symbol_start(byte: Int): Text.Offset = {
+      val i = offset(byte)
+      if (bytes(i) == byte) i else offset(bytes(i - 1))
+    }
+
+    private def check(byte: Long): Int =
+      if (byte < 0 || byte > utf8.length) error("Byte " + byte + " is outside the file")
+      else if (byte < utf8.length && (utf8(byte.toInt) & 0xC0) == 0x80) error("Byte " + byte + " is inside a character")
+      else byte.toInt
+
+    /* The file's edit in the prover's text. If it cuts a symbol like \<forall>, it replaces the whole symbol. */
+    def edit(start: Long, stop: Long, replacement: String): (Text.Range, String) = {
+      val (from, to) = (check(start), check(stop))
+      if (from > to) error("Bad range " + start + ".." + stop)
+      val range = Text.Range(symbol_start(from), offset(to))
+      def slice(i: Int, j: Int): String = new String(utf8, i, j - i, UTF8.charset)
+      range -> Symbol.encode(slice(bytes(range.start), from) + replacement + slice(to, bytes(range.stop)))
     }
   }
 
@@ -132,7 +151,7 @@ object Xlint_Server {
         "decls" -> decls.toList.sortBy(_._2.start).map({ case (key, lemma) => decl(key, lemma, offsets, options) }))
 
     def diagnostics: List[JSON.T] = {
-      val lines = Line.Document(offsets.text)
+      val lines = Lines(offsets.text)
       val owners = decls.values.flatMap(l => l.cmds.map(_.command.id -> l)).toMap
       for (cmd <- cmds.drop(1) if Diagnostic_Commands.diagnostic(cmd)) yield {
         val category = Diagnostic_Commands.category(cmd, expected)
@@ -140,8 +159,8 @@ object Xlint_Server {
           case Some(lemma) if category == "exploration" => Diagnostic_Commands.delete(lemma, cmd, expected)._1
           case _ => Diagnostic_Commands.deletion(offsets.text, cmd.range.start, cmd.span_stop)
         }
-        JSON.Object("name" -> cmd.name, "text" -> offsets.source(cmd.range).takeWhile(_ != '\n'),
-          "category" -> category, "line" -> lines.position(cmd.range.start).line1,
+        JSON.Object("name" -> cmd.name, "text" -> Library.trim_line(offsets.source(cmd.range).takeWhile(_ != '\n')),
+          "category" -> category, "line" -> lines.line(cmd.range.start),
           "range" -> offsets.range(range), "ms" -> Diagnostic_Commands.time(snapshot, cmd).ms)
       }
     }
@@ -232,10 +251,11 @@ object Xlint_Server {
         val edits =
           JSON.list(question, "edits", Some(_)).getOrElse(error("Run without edits")).map { edit =>
             val range = JSON.value(edit, "range").getOrElse(error("Edit without range"))
-            val start = loaded.offsets.offset(JSON.long(range, "start").getOrElse(error("Bad range")))
-            val stop = loaded.offsets.offset(JSON.long(range, "stop").getOrElse(error("Bad range")))
-            Text.Range(start, stop) -> Symbol.encode(JSON.string(edit, "text").getOrElse(""))
-          }
+            def byte(name: String): Long = JSON.long(range, name).getOrElse(error("Bad range"))
+            loaded.offsets.edit(byte("start"), byte("stop"), JSON.string(edit, "text").getOrElse(""))
+          }.sortBy(_._1.start)
+        if (edits.zip(edits.drop(1)).exists({ case ((a, _), (b, _)) => a.stop > b.start }))
+          error("Edits overlap")
         if (edits.exists({ case (range, _) => range.start < lemma.start || range.stop > lemma.stop }))
           Plan(key, serial, Nil, _ => answer(key, "fails", message = "edit outside the declaration"))
         else repeated("linter_run_runs", lemma.before.command,
