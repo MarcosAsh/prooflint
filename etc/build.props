@@ -4,6 +4,7 @@ requirements = \
   env:ISABELLE_SCALA_JAR
 sources = \
   src/core/syntax.scala \
+  src/core/lines.scala \
   src/core/lemma.scala \
   src/core/pide.scala \
   src/core/downstream.scala \
