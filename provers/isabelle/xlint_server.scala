@@ -44,14 +44,33 @@ object Xlint_Server {
     /* Prover text for the file, with raw characters if the file has any. */
     def spell(s: String): String = if (raw) Symbol.decode(s) else s
 
-    def offset(byte: Long): Text.Offset = {
+    /* The first offset at or after the byte. */
+    private def offset(byte: Int): Text.Offset = {
       var (low, high) = (0, bytes.length)
       while (low < high) {
         val mid = (low + high) / 2
         if (bytes(mid) < byte) low = mid + 1 else high = mid
       }
-      if (low < bytes.length && bytes(low) == byte) low
-      else error("Byte " + byte + " is not the start of a symbol")
+      low
+    }
+
+    private def symbol_start(byte: Int): Text.Offset = {
+      val i = offset(byte)
+      if (bytes(i) == byte) i else offset(bytes(i - 1))
+    }
+
+    private def check(byte: Long): Int =
+      if (byte < 0 || byte > utf8.length) error("Byte " + byte + " is outside the file")
+      else if (byte < utf8.length && (utf8(byte.toInt) & 0xC0) == 0x80) error("Byte " + byte + " is inside a character")
+      else byte.toInt
+
+    /* The file's edit in the prover's text. If it cuts a symbol like \<forall>, it replaces the whole symbol. */
+    def edit(start: Long, stop: Long, replacement: String): (Text.Range, String) = {
+      val (from, to) = (check(start), check(stop))
+      if (from > to) error("Bad range " + start + ".." + stop)
+      val range = Text.Range(symbol_start(from), offset(to))
+      def slice(i: Int, j: Int): String = new String(utf8, i, j - i, UTF8.charset)
+      range -> Symbol.encode(slice(bytes(range.start), from) + replacement + slice(to, bytes(range.stop)))
     }
   }
 
@@ -150,10 +169,11 @@ object Xlint_Server {
         val edits =
           JSON.list(question, "edits", Some(_)).getOrElse(error("Run without edits")).map { edit =>
             val range = JSON.value(edit, "range").getOrElse(error("Edit without range"))
-            val start = loaded.offsets.offset(JSON.long(range, "start").getOrElse(error("Bad range")))
-            val stop = loaded.offsets.offset(JSON.long(range, "stop").getOrElse(error("Bad range")))
-            Text.Range(start, stop) -> Symbol.encode(JSON.string(edit, "text").getOrElse(""))
-          }
+            def byte(name: String): Long = JSON.long(range, name).getOrElse(error("Bad range"))
+            loaded.offsets.edit(byte("start"), byte("stop"), JSON.string(edit, "text").getOrElse(""))
+          }.sortBy(_._1.start)
+        if (edits.zip(edits.drop(1)).exists({ case ((a, _), (b, _)) => a.stop > b.start }))
+          error("Edits overlap")
         if (edits.exists({ case (range, _) => range.start < lemma.start || range.stop > lemma.stop }))
           Plan(key, serial, Nil, _ => answer(key, "fails", message = "edit outside the declaration"))
         else repeated("linter_run_runs", lemma.before.command, lemma.replace_all(edits))

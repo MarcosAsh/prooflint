@@ -52,7 +52,7 @@ sealed case class Step(goal: Cmd, cmd: Cmd, methods: String, facts: List[String]
 
 
 /* A lemma, or a single command like `datatype` for the definition lints. */
-sealed case class Lemma(theory: Document.Node.Name, text: String, lines: Line.Document,
+sealed case class Lemma(theory: Document.Node.Name, text: String, lines: Lines,
     before: Cmd, cmds: List[Cmd], ok: Boolean, downstream: Downstream = Downstream.none) {
 
   /* text */
@@ -65,7 +65,7 @@ sealed case class Lemma(theory: Document.Node.Name, text: String, lines: Line.Do
   /* Texts that may use what the lemma defines: the rest of its theory, then the theories after it. */
   def later: List[String] = downstream.theory.substring(stop).nn :: downstream.texts
 
-  def line(offset: Int): Int = lines.position(offset).line1
+  def line(offset: Int): Int = lines.line(offset)
   def line: Int = line(start)
 
   def replace(range: Text.Range, s: String): String = replace_all(List(range -> s))
@@ -205,7 +205,7 @@ object Lemma {
   /* A lemma is ok if every command checked and none of them cheats. */
   def read(state: Document.State, snapshot: Document.Snapshot): List[Lemma] = {
     val text = snapshot.node.source
-    val lines = Line.Document(text)
+    val lines = Lines(text)
     val cmds = Cmd.read(snapshot.node)
     for {
       (cmd, i) <- cmds.zipWithIndex
@@ -221,7 +221,7 @@ object Lemma {
 
   def definitions(state: Document.State, snapshot: Document.Snapshot, downstream: Downstream): List[Lemma] = {
     val text = snapshot.node.source
-    val lines = Line.Document(text)
+    val lines = Lines(text)
     val cmds = Cmd.read(snapshot.node)
     for ((cmd, i) <- cmds.zipWithIndex if definition_commands(cmd.name) && i > 0)
       yield Lemma(snapshot.node_name, text, lines, cmds(i - 1), List(cmd), checked(state, snapshot)(cmd), downstream)

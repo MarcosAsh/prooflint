@@ -356,7 +356,7 @@ object Unused_Imports {
 
     val text = File.read(scope.path(thy))
     val first = Patch.import_ranges(text)(removed.head._2)
-    Found(scope.path(thy), Line.Document(text).position(first.start).line1, "[" + name + "] " + lines.mkString("\n  "))
+    Found(scope.path(thy), Lines(text).line(first.start), "[" + name + "] " + lines.mkString("\n  "))
   }
 
   private def headline(scope: Scope, proposed: Set[Edge], considered: Int, result: Result): String = {

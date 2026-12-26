@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::Once;
 use xlint::lint::{Finding, Lint, Options};
 use xlint::lints::unused::Unused;
-use xlint::protocol::{Ask, Edit, File, Question};
+use xlint::protocol::{Ask, Edit, File, Question, Range};
 use xlint::prover::{Prover, Server};
 use xlint::{fix, rounds};
 
@@ -192,4 +192,74 @@ fn isabelle_suggests_simp_only_with_the_rules_a_slow_simp_used() {
         .ask(&[question("step", step), question("run", Ask::Run { edits })])
         .unwrap();
     assert!(answers.iter().all(|a| a.closes()), "{answers:?}");
+}
+
+#[test]
+fn isabelle_reads_and_fixes_a_file_with_windows_line_endings() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("windows_lines");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("ROOT"),
+        "session Xlint_Windows = HOL + theories Symbols\n",
+    )
+    .unwrap();
+    let unix = std::fs::read_to_string(repo().join("provers/isabelle/test/Symbols.thy")).unwrap();
+    let text = unix.replace('\n', "\r\n");
+    std::fs::write(dir.join("Symbols.thy"), &text).unwrap();
+
+    let Some((mut prover, loaded, _)) = server(dir.to_str().unwrap(), "Symbols.thy") else {
+        return;
+    };
+    let line = |byte: usize| text[..byte].matches('\n').count() + 1;
+    assert!(!loaded.decls.is_empty());
+    for decl in &loaded.decls {
+        assert_eq!(decl.line, line(decl.range.start), "{}", decl.name);
+        for step in &decl.steps {
+            assert_eq!(step.line, line(step.range.start), "{}", decl.name);
+        }
+    }
+
+    let found = findings(&mut prover, &Unused, &loaded, &options());
+    assert_eq!(names(&loaded, &found), ["raw", "escaped", "assumed"]);
+    let (edits, _) = fix::disjoint(&found);
+    let fixed = fix::apply(&text, &edits).unwrap();
+    assert!(!fixed.replace("\r\n", "").contains(['\r', '\n']));
+    assert!(!fixed.contains("\r\n  using refl"));
+}
+
+#[test]
+fn isabelle_answers_edits_that_cut_a_symbol() {
+    let Some((mut prover, loaded, file)) = server("provers/isabelle/test", "Symbols.thy") else {
+        return;
+    };
+    let text = std::fs::read_to_string(&file).unwrap();
+    let decl = loaded.decls.iter().find(|d| d.name == "escaped").unwrap();
+    let symbol = decl.range.start + text[decl.range.start..].find("\\<forall>").unwrap();
+    let raw = decl.range.start + text[decl.range.start..].find('ε').unwrap();
+    let edit = |key: &str, start: usize, stop: usize, text: &str| Question {
+        key: key.to_string(),
+        decl: decl.key.clone(),
+        ask: Ask::Run {
+            edits: vec![Edit {
+                range: Range { start, stop },
+                text: text.to_string(),
+            }],
+        },
+        timeout_ms: 60_000,
+        runs: 1,
+        serial: false,
+    };
+    let answers = prover
+        .ask(&[
+            edit("whole name", symbol + 2, symbol + 8, "exists"),
+            edit("wrong name", symbol + 2, symbol + 8, "nonsense"),
+            edit("inside a character", raw + 1, raw + 2, "x"),
+        ])
+        .unwrap();
+    assert!(answers[0].closes(), "{answers:?}");
+    assert!(!answers[1].closes(), "{answers:?}");
+    assert!(
+        answers[2].message.contains("inside a character"),
+        "{answers:?}"
+    );
 }
