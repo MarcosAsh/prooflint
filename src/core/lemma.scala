@@ -250,14 +250,25 @@ object Lemma {
   }
 
   /* A lemma is ok if every command checked and none of them cheats. */
-  def read(state: Document.State, snapshot: Document.Snapshot): List[Lemma] = {
+  def read(state: Document.State, snapshot: Document.Snapshot): List[Lemma] =
+    read_proofs(state, snapshot, cmd => theorem_commands(cmd.name))
+
+  /* Every proof that starts at theory level, such as those of `interpretation` and `termination`.
+     Only for timing: the lints edit statements, which these may not have. */
+  def read_goals(state: Document.State, snapshot: Document.Snapshot): List[Lemma] =
+    read_proofs(state, snapshot, cmd => Keyword.theory_goal_kinds(cmd.kind))
+
+  private def read_proofs(state: Document.State, snapshot: Document.Snapshot,
+      opens: Cmd => Boolean): List[Lemma] = {
     val text = snapshot.node.source
     val lines = Lines(text)
     val cmds = Cmd.read(snapshot.node)
     for {
       (cmd, i) <- cmds.zipWithIndex
-      if theorem_commands(cmd.name) && i > 0
+      if opens(cmd) && i > 0
       end <- goal_end(cmds, i)
+      /* A `lift_definition` can need no proof. */
+      if !cmds.slice(i + 1, end + 1).exists(c => Keyword.theory_goal_kinds(c.kind))
     } yield {
       val lemma = cmds.slice(i, end + 1)
       Lemma(snapshot.node_name, text, lines, cmds(i - 1), lemma, lemma.forall(checked(state, snapshot)))

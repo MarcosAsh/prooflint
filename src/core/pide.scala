@@ -46,9 +46,9 @@ object Pide {
 
 
   /* The checked session with the queries loaded. Definitions are commands like `datatype` and
-     `fun`; snapshots are of the session's own theories. */
+     `fun`; goals are all theory-level proofs; snapshots are of the session's own theories. */
   sealed case class Checked(session: Headless.Session, lemmas: List[Lemma], definitions: List[Lemma],
-    hol: Boolean, dir: Path, snapshots: List[Document.Snapshot])
+    goals: List[Lemma], hol: Boolean, dir: Path, snapshots: List[Document.Snapshot])
 
   /* Check the session once, read its lemmas and run body. With imported, the lemmas of imported
      theories that no heap holds count as the session's own. */
@@ -56,7 +56,10 @@ object Pide {
       imported: Boolean = false)(body: Checked => A): A = {
     val structure = Sessions.load_structure(options, dirs = dirs)
     val deps = Sessions.deps(structure.selection(session_name), progress = progress)
-    val theories = deps(session_name).proper_session_theories.map(_.theory)
+    val base = deps(session_name)
+    /* A session can list only theories of other sessions. */
+    val names = if (imported) base.used_theories.map(_._1) else base.proper_session_theories
+    val theories = names.map(_.theory)
     val logic = structure(session_name).parent.getOrElse("Pure")
     val include = deps.sessions_structure.imports_topological_order
     session(options, structure, logic, dirs, include, progress) { (session, hol) =>
@@ -68,13 +71,14 @@ object Pide {
       val own = checked.nodes.map(_._1).filter(name => imported || theories.contains(name.theory))
       val snapshots = own.map(all_snapshots)
       val lemmas = snapshots.flatMap(Lemma.read(state, _))
+      val goals = if (imported) snapshots.flatMap(Lemma.read_goals(state, _)) else Nil
       progress.echo(lemmas.count(_.ok).toString + " of " + lemmas.length + " lemmas check")
 
       val own_files = deps(session_name).proper_session_theories.map(_.path)
       val downstream = Downstream.make(structure, session_name, own_files, all_snapshots)
       val definitions = own.flatMap(name => Lemma.definitions(state, all_snapshots(name), downstream(name)))
 
-      body(Checked(session, lemmas, definitions, hol, structure(session_name).dir, snapshots))
+      body(Checked(session, lemmas, definitions, goals, hol, structure(session_name).dir, snapshots))
     }
   }
 

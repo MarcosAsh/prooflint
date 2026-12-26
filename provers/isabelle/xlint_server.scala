@@ -493,7 +493,7 @@ object Xlint_Server {
           case None => new Downstream(() => Downstream.formal(offsets.text), () => Nil)
         }
         val definitions = Lemma.definitions(state, snapshot, downstream)
-        Pide.Checked(session, lemmas, definitions, hol, file.dir, List(snapshot))
+        Pide.Checked(session, lemmas, definitions, Nil, hol, file.dir, List(snapshot))
       }
       new Loaded(offsets, decls, snapshot, owner.map(_._1), () => checked, expected)
     }
