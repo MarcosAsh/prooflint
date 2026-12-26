@@ -127,10 +127,6 @@ impl Prover for Server {
         self.send(&Request::Lint {
             name: name.to_string(),
             timeout_ms: options.timeout_ms,
-            runs: options.runs,
-            factor: options.factor,
-            simp_scope_slow_ms: options.simp_scope_slow_ms,
-            simp_scope_speedup: options.simp_scope_speedup,
         })?;
         match self.receive()? {
             Response::Findings { findings } if findings.iter().all(|f| f.lint == name) => {

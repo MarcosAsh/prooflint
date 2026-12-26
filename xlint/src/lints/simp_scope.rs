@@ -108,10 +108,11 @@ impl Calls<'_> {
             self.run(what, edits, budget_ms).timed(self.options.runs)
         };
         let times = self.answered(vec![
-            timing("time:before", &[]),
+            // later runs are faster, which must not favour the fix
             timing("time:after", &edits),
+            timing("time:before", &[]),
         ])?;
-        let (before, after) = (times[0], times[1]);
+        let (after, before) = (times[0], times[1]);
         let faster = before.closes()
             && after.closes()
             && after.median_ms() as f64 * self.options.simp_scope_speedup

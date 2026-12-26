@@ -87,7 +87,7 @@ impl Fake {
                 Some(_) => answer.verdict = "timeout".to_string(),
                 None => answer.verdict = "fails".to_string(),
             },
-            Ask::Stats | Ask::Narrow { .. } | Ask::Probe { .. } => {}
+            Ask::Replace { .. } | Ask::Stats | Ask::Narrow { .. } | Ask::Probe { .. } => {}
             Ask::Run { edits } => {
                 let closes = edits.iter().all(|e| e.text != self.broken);
                 answer.verdict = if closes { "closes" } else { "fails" }.to_string();

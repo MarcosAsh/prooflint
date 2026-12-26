@@ -58,35 +58,28 @@ fun changed st0 st_a st_b =
 
 (** print functions **)
 
-(*For edit i: okI, msI, then the names missingI that the original makes and it does not, and
-  the facts that differI or are reorderedI; or the messageI of its failure.*)
-fun compare_run limit st st_a (i, text) =
-  let
-    val (res, t) = timed limit (run_state st text);
-    val k = string_of_int i;
-    val time = ms ("ms" ^ k) (Time.toMilliseconds (#elapsed t));
-  in
-    (case res of
-      Exn.Res st_b =>
-        (case #1 (timed limit (fn () =>
-            subtract (op =) (new_oracles st st_a) (new_oracles st st_b))) of
-          Exn.Res [] =>
-            let val (differ, reordered) = changed st st_a st_b in
-              [("ok" ^ k, "closes"), time, ("missing" ^ k, space_implode " " (missing st_a st_b)),
-               ("differ" ^ k, space_implode " " differ), ("reordered" ^ k, space_implode " " reordered)]
-            end
-        | Exn.Res _ => [("ok" ^ k, "fails"), time, ("message" ^ k, "the edit adds oracles")]
-        | res => [("ok" ^ k, verdict res), time, ("message" ^ k, "the edit's oracles are unknown")])
-    | Exn.Exn exn => [("ok" ^ k, verdict res), time, ("message" ^ k, Runtime.exn_message exn)])
-  end;
+(*What the original makes and an edit that ran to st does not: the names that are missing, and the
+  facts that differ or are reordered. The edit may not add oracles.*)
+fun compare_edit limit st0 original text st (result as (_, props)) =
+  if text = original then result
+  else
+    let
+      fun compare st_a =
+        let val (differ, reordered) = changed st0 st_a st in
+          (subtract (op =) (new_oracles st0 st_a) (new_oracles st0 st),
+           [("missing", missing st_a st), ("differ", differ), ("reordered", reordered)])
+        end;
+    in
+      (case #1 (timed limit (fn () => compare (run_state st0 original ()))) of
+        Exn.Res ([], fields) => ("closes", map (apsnd (space_implode " ")) fields @ props)
+      | Exn.Res (names, _) =>
+          ("fails", ("message", "the edit adds oracles: " ^ space_implode " " names) :: props)
+      | res => (verdict res, props @ failure res))
+    end;
 
-(*linter_names A B...: the definition A, then each edit Bi, counted from 1, from the state before it.*)
+(*linter_definition_runs N RUN_MS TEXT ORIGINAL: an edited copy of the definition, as repeat runs it.*)
 val _ =
-  register "linter_names" (fn limit => fn a :: bs => fn st =>
-    let val (res, t) = timed limit (run_state st a) in
-      (case res of
-        Exn.Res st_a => ("closes", ("oracles", "checked") :: times t @ maps (compare_run limit st st_a) (map_index (apfst (curry op + 1)) bs))
-      | Exn.Exn _ => (verdict res, times t))
-    end);
+  register "linter_definition_runs" (fn _ => fn [n, run_ms, text, original] => fn st =>
+    repeat n run_ms (run_state st text) (fn limit => compare_edit limit st original text o hd));
 
 end;

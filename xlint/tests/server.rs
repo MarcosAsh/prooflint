@@ -63,24 +63,24 @@ fn only_selected_native_lints_run_and_their_fixes_use_byte_offsets() {
 
     let script = r#"
 read -r hello
-echo '{"response":"hello","hello":{"prover":"test","version":"1","native_lints":["definitions","simp_scope"]}}'
+echo '{"response":"hello","hello":{"prover":"test","version":"1","native_lints":["unused_imports"]}}'
 read -r load
 echo '{"response":"loaded","decls":[]}'
 read -r lint
 case "$lint" in
-  *'"request":"lint","name":"definitions"'*'"runs":7,'*) ;;
+  *'"request":"lint","name":"unused_imports","timeout_ms":7}'*) ;;
   *) exit 1 ;;
 esac
-echo '{"response":"findings","findings":[{"lint":"definitions","decl":"d","line":2,"message":"cheaper","edits":[{"range":{"start":3,"stop":6},"text":"primrec"}]}]}'
+echo '{"response":"findings","findings":[{"lint":"unused_imports","decl":"d","line":2,"message":"cheaper","edits":[{"range":{"start":3,"stop":6},"text":"primrec"}]}]}'
 "#;
     let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("native.thy");
     std::fs::write(&file, "α\nfun f").unwrap();
     let options = Options {
-        runs: 7,
+        timeout_ms: 7,
         ..Options::default()
     };
     let session = Session {
-        lints: Some(&["definitions".into()]),
+        lints: Some(&["unused_imports".into()]),
         options: &options,
         log: None,
         fix: true,
@@ -100,7 +100,7 @@ echo '{"response":"findings","findings":[{"lint":"definitions","decl":"d","line"
     assert!(
         String::from_utf8(report)
             .unwrap()
-            .contains("[definitions] cheaper")
+            .contains("[unused_imports] cheaper")
     );
 }
 
@@ -210,4 +210,88 @@ fn edits_that_touch_do_not_join_words() {
     assert_eq!(inserted.unwrap(), "by simp");
     let backwards = Edit::delete(Range { start: 2, stop: 1 });
     assert!(xlint::fix::apply("abc", &[backwards]).is_err());
+}
+
+#[test]
+fn imports_stay_while_other_fixes_go_in() {
+    use xlint::lint::Options;
+    use xlint::session::Session;
+
+    let script = r#"
+read -r hello
+echo '{"response":"hello","hello":{"prover":"test","version":"1","native_lints":["unused_imports"]}}'
+read -r load
+echo '{"response":"loaded","decls":[],"diagnostics":[{"name":"nitpick","text":"nitpick","category":"exploration","range":{"start":10,"stop":17},"line":2,"ms":5}]}'
+read -r lint
+echo '{"response":"findings","findings":[{"lint":"unused_imports","decl":"d","line":1,"message":"m","edits":[{"range":{"start":0,"stop":9},"text":""}]}]}'
+"#;
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("held_back.txt");
+    std::fs::write(&file, "imports A\nnitpick\n").unwrap();
+    let lints = ["unused_imports", "diagnostic_commands"].map(String::from);
+    let options = Options::default();
+    let session = Session {
+        lints: Some(&lints),
+        options: &options,
+        log: None,
+        fix: true,
+        jobs: 1,
+    };
+    let start = || {
+        let mut server = Server::start(&["sh".into(), "-c".into(), script.into()])?;
+        server.hello()?;
+        Ok(Box::new(server) as Box<dyn Prover>)
+    };
+    let mut report = Vec::new();
+    session
+        .lint_files(&[file.display().to_string()], start, &mut report)
+        .unwrap();
+    let fixed = std::fs::read_to_string(file).unwrap();
+    assert!(
+        fixed.starts_with("imports A") && !fixed.contains("nitpick"),
+        "{fixed:?}"
+    );
+    assert!(
+        String::from_utf8(report)
+            .unwrap()
+            .contains("run this lint again alone")
+    );
+}
+
+#[test]
+fn a_file_changed_while_it_is_linted_is_not_fixed() {
+    use xlint::lint::Options;
+    use xlint::session::Session;
+
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("changed.thy");
+    std::fs::write(&file, "fun f").unwrap();
+    let script = r#"
+read -r hello
+echo '{"response":"hello","hello":{"prover":"test","version":"1","native_lints":["unused_imports"]}}'
+read -r load
+echo '{"response":"loaded","decls":[]}'
+read -r lint
+printf 'new fun f' >"$0"
+echo '{"response":"findings","findings":[{"lint":"unused_imports","decl":"d","line":1,"message":"cheaper","edits":[{"range":{"start":0,"stop":3},"text":"primrec"}]}]}'
+"#;
+    let options = Options::default();
+    let lints = ["unused_imports".to_string()];
+    let session = Session {
+        lints: Some(&lints),
+        options: &options,
+        log: None,
+        fix: true,
+        jobs: 1,
+    };
+    let name = file.to_str().unwrap();
+    let command: Vec<String> = ["sh", "-c", script, name].map(str::to_string).to_vec();
+    let start = || {
+        let mut server = Server::start(&command)?;
+        server.hello()?;
+        Ok(Box::new(server) as Box<dyn Prover>)
+    };
+    let (_, failed) = session
+        .lint_files(&[name.to_string()], start, &mut Vec::new())
+        .unwrap();
+    assert_eq!(failed, 1);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "new fun f");
 }

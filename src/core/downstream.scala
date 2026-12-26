@@ -18,16 +18,6 @@ final class Downstream(own: () => String, read: () => List[String]) {
 object Downstream {
   val none: Downstream = new Downstream(() => "", () => Nil)
 
-  /* For each theory: the texts of theories that import it and of sessions built on the session.
-     A superset is safe, as more text can only make a lint keep more. */
-  def make(structure: Sessions.Structure, session: String, own: List[Path],
-      snapshots: Map[Document.Node.Name, Document.Snapshot]): Document.Node.Name => Downstream = {
-    lazy val sessions = session_texts(structure, session, own)
-    val imports = snapshots.map({ case (name, s) => name -> s.node.thy.imports.map(_._1) })
-    def text(name: Document.Node.Name): String = formal(snapshots(name).node.source)
-    name => new Downstream(() => text(name), () => importers(imports, name).map(text) ::: sessions)
-  }
-
   def importers(imports: Map[Document.Node.Name, List[Document.Node.Name]],
       name: Document.Node.Name): List[Document.Node.Name] = {
     @scala.annotation.tailrec
@@ -40,16 +30,16 @@ object Downstream {
 
   /* The session's own theories are left out, as their imports say which come later. */
   def session_texts(structure: Sessions.Structure, session: String, own: List[Path]): List[String] = {
-    val later = structure.build_descendants(List(session)).filterNot(_ == session)
+    val later = structure.imports_descendants(List(session)).filterNot(_ == session)
     val skip = own.map(_.canonical).toSet
     val files =
       later.map(structure(_).dir.canonical).distinct
         .flatMap(dir => File.find_files(dir, _.file_name.endsWith(".thy")))
-    files.map(_.canonical).distinct.filterNot(skip).map(f => formal(File.read(f)))
+    files.map(_.canonical).distinct.filterNot(skip).filter(_.is_file).map(f => formal(Symbol.encode(File.read(f))))
   }
 
 
-  /* Comments and document text are blanked, keeping offsets: a name there uses nothing. */
+  /* Blanks comments and document text except antiquotations like @{thm a}. Keeps offsets. */
 
   private val opens = List("\\<open>", "\u2039")
   private val closes = List("\\<close>", "\u203a")
@@ -84,15 +74,16 @@ object Downstream {
 
     /* The end of a document command or \<comment> with its cartouche, if one starts here. */
     def informal: Option[Int] = {
-      val rest = text.subSequence(i, text.length).nn
-      val doc = if (line_start) document.findPrefixMatchOf(rest) else None
-      val com = if (text.startsWith("\\<comment>", i)) comment.findPrefixMatchOf(rest) else None
+      def prefix(regex: Regex): Option[Regex.Match] = regex.findPrefixMatchOf(text.subSequence(i, text.length).nn)
+      val doc = if (line_start) prefix(document) else None
+      val com = if (text.startsWith("\\<comment>", i)) prefix(comment) else None
       (doc orElse com).map(i + _.end).filter(j => opens.exists(text.startsWith(_, j)))
         .map(balanced(_, opens, closes))
     }
 
     while (i < text.length) {
       informal match {
+        case Some(j) if Set("@{", "\\<^").exists(text.substring(i, j).nn.contains) => keep(j)
         case Some(j) => blank(j)
         case None =>
           if (text.startsWith("(*", i)) blank(balanced(i, List("(*"), List("*)")))

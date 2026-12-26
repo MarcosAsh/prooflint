@@ -66,8 +66,6 @@ fun run_state st0 text () =
     else (Thm.consolidate_theory (Toplevel.theory_of st); st)
   end;
 
-fun run_text st0 text () = ignore (run_state st0 text ());
-
 fun median xs = nth (sort int_ord xs) (length xs div 2);
 
 
@@ -186,15 +184,6 @@ fun ms name n = (name, string_of_int n);
 fun times ({elapsed, cpu, gc}: Timing.timing) =
   map (fn (name, t) => ms name (Time.toMilliseconds t)) [("ms", elapsed), ("cpu", cpu), ("gc", gc)];
 
-(*Pairs of runs, of A and B, close if every run closes.*)
-fun all_close runs = forall (fn ((va, _), (vb, _)) => va = "closes" andalso vb = "closes") runs;
-
-(*For each field, the median over the runs of A, then of B as field2.*)
-fun pair_medians fields (runs: ((string * Timing.timing) * (string * Timing.timing)) list) =
-  maps (fn (name, f) =>
-    [ms name (median (map (Time.toMilliseconds o f o #2 o #1) runs)),
-     ms (name ^ "2") (median (map (Time.toMilliseconds o f o #2 o #2) runs))]) fields;
-
 (*The medians of a method's runs, and every run's ms, with index i.*)
 fun run_fields i (runs: ('a * Timing.timing) list) =
   let
@@ -261,19 +250,6 @@ val _ =
   register "linter_try" (fn limit => fn [text] => fn st =>
     let val (res, t) = timed limit (run_by st text) in (verdict res, times t @ failure res) end);
 
-(*linter_runs N A B: lemma texts A and B N times each; ms, ms2, cpu, cpu2 are medians.*)
-val _ =
-  register "linter_runs" (fn limit => fn [n, a, b] => fn st =>
-    let
-      fun run text = timed limit (run_text st text) |> apfst verdict;
-
-      (*The second of a pair runs faster, so the order alternates.*)
-      fun pair i = if i mod 2 = 1 then (run a, run b) else swap (run b, run a);
-      val runs = map pair (1 upto the (Int.fromString n));
-    in
-      (if all_close runs then "closes" else "fails", pair_medians [("ms", #elapsed), ("cpu", #cpu)] runs)
-    end);
-
 (*linter_times N M...: each `by M` N times, one after another; msI, cpuI, gcI are the medians and
   runsI every run's ms, for the methods that always close.*)
 val _ =
@@ -285,16 +261,6 @@ val _ =
           if forall (fn (res, _) => verdict res = "closes") runs then run_fields i runs else []
         end;
     in ("closes", maps medians (map_index I methods)) end);
-
-(*linter_run TEXT ORIGINAL: an edited copy of the lemma, from the state before it. It fails if it
-  depends on an oracle that the original does not.*)
-val _ =
-  register "linter_run" (fn limit => fn [text, original] => fn st =>
-    let val (res, t) = timed limit (run_state st text) in
-      (case res of
-        Exn.Res st' => check_edit limit st original text st' ("closes", ("oracles", "checked") :: times t)
-      | _ => (verdict res, times t @ failure res))
-    end);
 
 (*linter_subgoals M C...: `apply M`, then each C on each subgoal alone; subI is the index of the
   fastest C and msI its time, for the subgoals some C closes; ms is the time of the whole search.*)

@@ -1,6 +1,6 @@
 //! Lint files, each with its own server, and report them in the order they were given.
 
-use crate::lint::{Lint, Options};
+use crate::lint::{Finding, Lint, Options};
 use crate::lints::unused::UnusedImports;
 use crate::prover::{Prover, Result};
 use crate::{chance, fix, jobs, lints, rounds};
@@ -28,10 +28,12 @@ fn part(log: &Path, index: usize) -> PathBuf {
 
 impl Session<'_> {
     fn lint_file(&self, prover: &mut dyn Prover, file: &str, log: Option<&Path>) -> Result<Linted> {
+        let read = || std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"));
+        // before the prover reads it, so that no change in between is missed
+        let before = read();
         let mut loaded = prover.load(file)?;
         if self.options.faster_step_budget_ms > 0 && file.ends_with(".thy") {
-            let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-            chance::add_scores(&text, &mut loaded.decls);
+            chance::add_scores(&read()?, &mut loaded.decls);
         }
         let decls = &loaded.decls;
         let theorems = decls.iter().filter(|d| d.ok && d.kind == "theorem");
@@ -65,6 +67,9 @@ impl Session<'_> {
             findings.extend(lint.read(&loaded));
             findings.extend(lint.report(decls, &answers, self.options));
         }
+        if self.fix {
+            hold_back_imports(&mut findings);
+        }
         let mut report = String::new();
         for finding in &findings {
             let _ = writeln!(
@@ -76,7 +81,10 @@ impl Session<'_> {
         if self.fix {
             let (edits, fixed) = fix::disjoint(&findings);
             if !edits.is_empty() {
-                let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+                let text = before?;
+                if read()? != text {
+                    return Err(format!("not fixed, the file changed:\n{report}"));
+                }
                 std::fs::write(file, fix::apply(&text, &edits)?)
                     .map_err(|e| format!("{file}: {e}"))?;
                 let _ = writeln!(report, "Fixed {fixed} findings in {file}");
@@ -178,6 +186,24 @@ impl Session<'_> {
             },
         );
         error.map_or(Ok((findings, failed)), Err)
+    }
+}
+
+/// The other fixes were checked with the old imports, so both cannot go in at once.
+fn hold_back_imports(findings: &mut [Finding]) {
+    let imports = UnusedImports.name();
+    if !findings
+        .iter()
+        .any(|f| f.lint != imports && !f.edits.is_empty())
+    {
+        return;
+    }
+    for finding in findings.iter_mut() {
+        if finding.lint == imports && !finding.edits.is_empty() {
+            finding.edits.clear();
+            finding.message +=
+                "\n  not fixed: the other fixes were checked with it, so run this lint again alone";
+        }
     }
 }
 

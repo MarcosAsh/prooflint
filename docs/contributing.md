@@ -8,12 +8,12 @@
 | `xlint/src/protocol.rs` | the JSON messages between the core and a prover's server |
 | `xlint/src/rounds.rs` | asks a lint's questions until it has no more, and logs them |
 | `provers/` | one server per prover, and the wrapper around Mizar's tools |
-| `src/`, `ml/` | the Isabelle linter: Scala, and the ML that runs inside the prover |
+| `src/`, `ml/` | the rest of Isabelle's server: Scala, and the ML that runs inside the prover |
 | `predict/` | the experiment behind the search order of `faster_step` |
 | `test/` | Isabelle example theories and the findings expected from them |
 
-The Isabelle lints are moving from `src/` to `xlint/`, so some exist in both for now. New lints go
-in `xlint/`.
+A lint goes in `xlint/`. `unused_imports` is the exception on Isabelle, where the server builds a copy
+of the session.
 
 ## Adding a lint
 
@@ -47,9 +47,10 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings
 Tests that need a prover are ignored by default, and fail if you ask for them without it. The
 Isabelle ones also need this checkout to be the registered component.
 
-For the Scala linter:
+The examples in `test/` and the session tool:
 
 ```bash
 test/check.py             # findings on the example session, against test/expected.txt
+test/open_steps.py        # faster_step on `apply` and `qed`
 test/parent_history.py    # linter_parent with a commit history
 ```

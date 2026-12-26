@@ -7,56 +7,47 @@ You need Isabelle2026. For Isabelle2025-2, use the `isabelle2025-2` branch.
 ```bash
 isabelle components -u ~/dev/prooflint
 isabelle scala_build
+(cd xlint && cargo build)
 ```
 
 ## Running it
 
+The commands below run from the repository root, with `xlint` for `xlint/target/debug/xlint`.
+
 ```bash
-isabelle linter -d DIR SESSION              # report
-isabelle linter -F -d DIR SESSION           # also apply the fixes
-isabelle linter -l unused -d DIR SESSION    # one lint
-isabelle linter -d test -o faster_step_slow=0 Linter_Example    # the examples
+xlint -s "isabelle xlint_server -d DIR" -S SESSION              # report
+xlint -s "isabelle xlint_server -d DIR" -S SESSION -F           # also apply the fixes
+xlint -s "isabelle xlint_server -d DIR" -S SESSION -l unused    # one lint
+xlint -s "isabelle xlint_server -d test" test/Unused.thy        # one theory
+xlint -s "isabelle xlint_server -d test" -S Linter_Example -o faster_step_slow_ms=0    # the examples
 ```
 
-`-F` never removes assumptions, since that changes the statement. faster_step and simp_scope
-skip anything under a second; lower that with `-o faster_step_slow=0.1` or `-o simp_scope_slow=0.1`.
+With `-S`, Isabelle checks the session once, and xlint then goes through its theories one by one.
+For several files without `-S`, use `-j 1` to time proofs one file at a time.
 
-For simp_hygiene, patch a copy of Isabelle:
+`-F` never removes assumptions, since that changes the statement. `faster_step` and `simp_scope`
+skip anything under a second. Lower that with `-o faster_step_slow_ms=100` or
+`-o simp_scope_slow_ms=100`. `faster_step` looks at `by` steps, and at `apply` and `qed` steps too if
+the server gets `-o faster_step_open=true`.
+
+`definitions` tries `primrec` for `fun`, and `datatype` without the plugins that later text does not
+need. It searches the rest of the theory, the theories that import it, and the sessions built on it.
+ML files are not searched, nor are sessions that Isabelle does not know, so build those yourself
+after a fix.
+
+`unused_imports` needs a session. It builds a copy of the session without the imports it proposes to
+remove, so with `-S` it only runs if `-l` names it, and with `-F` it runs alone. If a removal would
+take a theory out of the session, xlint reports what `ROOT` would need and leaves that import alone.
+Of the other sessions that import the changed theories, it builds only those in the same `ROOT`.
+
+`simp_hygiene` counts the simp rules tried in each theory. It has no totals for a session yet, and no
+reports on simprocs or classical rules. It needs a patched copy of Isabelle:
 
 ```bash
 cp -a Isabelle2026 Isabelle2026-simpstats && cd Isabelle2026-simpstats
 patch -p1 < ~/dev/prooflint/etc/simpstats.patch
 echo -n Isabelle2026-simpstats > etc/ISABELLE_IDENTIFIER
 ```
-
-## Checking a theory or session with xlint
-
-From the repository root, with the Isabelle component registered as above, run
-
-```bash
-(cd xlint && cargo build)
-xlint/target/debug/xlint -s "isabelle xlint_server -d test" -l unused test/Unused.thy
-```
-
-To lint a whole session, name it with `-S`. Isabelle checks the session once, and xlint then goes
-through its theories one by one:
-
-```bash
-xlint/target/debug/xlint -s "isabelle xlint_server -d test" -S Linter_Example -l unused
-```
-
-With `-S`, `unused_imports` only runs if `-l` names it, since it checks the session again for each
-theory. To apply its fixes with `-F`, run it alone.
-
-Use the Isabelle2026 executable registered to this checkout. Add `-F` to apply fixes.
-For several theories, use `-j 1` to time proofs one file at a time.
-
-The Rust lints handle `unused`, `faster_step`, `diagnostic_commands` and, with the patch above,
-`simp_hygiene` rule counts. Isabelle checks `simp_scope` and `definitions` (both `datatype_plugins`
-and `fun_to_primrec`) and sends xlint the findings and edits. The server needs a session for
-`unused_imports`. It builds a copy with the proposed removals for that theory. If the fix also
-needs a change to `ROOT`, xlint reports it and leaves both files alone. Run
-`isabelle linter -F -l unused_imports -d DIR SESSION` to apply those changes together.
 
 ## Other tools
 

@@ -57,8 +57,7 @@ lemma ss5: "small (big x) = big x + 1"
 lemma ss6: "small (big 0) = 1"
   by (simp add: sizes)
 
-text \<open>Only with -o simp_scope_theory=true: the [simp] of tiny_def is needed by 1 of the 3 lemmas
-  after it (ss7).\<close>
+text \<open>Nothing: theory-level [simp] declarations are not checked, as other theories may need them.\<close>
 
 definition tiny :: "nat \<Rightarrow> nat" where "tiny n = n"
 

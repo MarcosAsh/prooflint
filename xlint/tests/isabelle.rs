@@ -89,7 +89,7 @@ fn names(loaded: &File, findings: &[Finding]) -> Vec<String> {
     findings.iter().map(|f| name(&f.decl)).collect()
 }
 
-/// The Scala linter's linter_factor, so that both give the same budget.
+/// A budget wide enough for a busy machine.
 fn options() -> Options {
     Options {
         factor: 5.0,
@@ -113,7 +113,7 @@ fn isabelle_finds_what_the_comments_of_the_unused_example_say() {
 
 #[test]
 #[ignore = "needs Isabelle with this checkout as a component"]
-fn both_linters_remove_empty_lists_without_rewriting_the_rest_of_the_lemma() {
+fn isabelle_removes_empty_lists_without_rewriting_the_rest_of_the_lemma() {
     let (mut prover, loaded, file) = server("provers/isabelle/test", "Unused_Lists.thy");
     let found = findings(&mut prover, &Unused, &loaded, &options());
     drop(prover);
@@ -131,29 +131,6 @@ fn both_linters_remove_empty_lists_without_rewriting_the_rest_of_the_lemma() {
         .replace("using rev_append ", "")
         .replace("; simp add: append_Nil", "; simp");
     assert_eq!(fixed, expected);
-
-    // Run -F on a copy so the fixture stays unchanged.
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("unused_lists");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("ROOT"),
-        "session Unused_Lists = HOL + theories Unused_Lists\n",
-    )
-    .unwrap();
-    let theory = dir.join("Unused_Lists.thy");
-    std::fs::write(&theory, &source).unwrap();
-    let result = Command::new(isabelle())
-        .args(["linter", "-F", "-l", "unused", "-d"])
-        .arg(&dir)
-        .arg("Unused_Lists")
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert_eq!(std::fs::read_to_string(theory).unwrap(), expected);
 }
 
 #[test]
@@ -306,20 +283,24 @@ fn isabelle_diagnostics_keep_tests_and_remove_exploration() {
 #[test]
 #[ignore = "needs Isabelle with this checkout as a component"]
 fn isabelle_definitions_keep_induction_rules_used_in_other_theories() {
-    let (mut prover, _, file) = server("test", "Def_Lints.thy");
-    let found = prover
-        .native_lint("definitions", &options())
-        .unwrap()
-        .unwrap();
+    use xlint::lints::definitions::Definitions;
+    let (mut prover, loaded, file) = server("test", "Def_Lints.thy");
+    let found = findings(&mut prover, &Definitions, &loaded, &options());
     let source = std::fs::read_to_string(file).unwrap();
     let (edits, _) = fix::disjoint(&found);
     let fixed = fix::apply(&source, &edits).unwrap();
-    assert!(fixed.contains("\nfun sum_upto "));
-    assert!(fixed.contains("\nfun mirror "));
-    for edit in edits {
-        if edit.text == "primrec" {
-            assert_eq!(&source[edit.range.start..edit.range.stop], "fun");
-        }
+    for kept in ["fun mirror ", "fun sum_upto ", "fun fib ", "fun is_zero "] {
+        assert!(fixed.contains(&format!("\n{kept}")), "{kept}: {fixed}");
+    }
+    for changed in [
+        "primrec len ",
+        "datatype (plugins del: code extraction lifting \"quickcheck\" size transfer) colour ",
+        "datatype (plugins del: code extraction lifting \"quickcheck\" transfer) suit ",
+    ] {
+        assert!(
+            fixed.contains(&format!("\n{changed}")),
+            "{changed}: {fixed}"
+        );
     }
 }
 
@@ -442,7 +423,6 @@ fn isabelle_loads_the_theories_of_a_session_one_after_another() {
     let found = findings(&mut prover, &Unused, &loaded, &options());
     assert_eq!(names(&loaded, &found), ["o2", "o3"]);
     assert!(prover.load(&files[0]).unwrap().decls.iter().all(|d| d.ok));
-    assert!(prover.native_lint("definitions", &options()).is_ok());
 
     let loaded = prover.load(&file).unwrap();
     assert_eq!(loaded.decls, unused.decls);
@@ -517,4 +497,141 @@ fn isabelle_answers_edits_that_cut_a_symbol() {
         answers[2].message.contains("inside a character"),
         "{answers:?}"
     );
+}
+
+#[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
+fn isabelle_moves_simp_rules_to_the_steps_that_need_them() {
+    use xlint::lints::simp_scope::SimpScope;
+    let (mut prover, loaded, file) = server("test", "Simp_Scope.thy");
+    let options = Options {
+        simp_scope_slow_ms: 100,
+        ..options()
+    };
+    let found = findings(&mut prover, &SimpScope, &loaded, &options);
+    assert_eq!(names(&loaded, &found), ["ss1", "ss2", "ss5"], "{found:?}");
+    let (edits, _) = fix::disjoint(&found);
+    let fixed = fix::apply(&std::fs::read_to_string(file).unwrap(), &edits).unwrap();
+    for text in [
+        "  note defs = big_def small_def\n  have a: \"P (big x) \\<longrightarrow> P (big x)\" by simp\n",
+        "  have b: \"small 0 = 1\" by (simp add: small_def)\n",
+        "  note big_def small_def\n",
+        "    show \"small 0 = 1\" by (simp add: small_def)\n  qed simp\n",
+        "lemma ss5: \"small (big x) = big x + 1\"\n  by (simp add: small_def)\n",
+    ] {
+        assert!(fixed.contains(text), "{text}: {fixed}");
+    }
+}
+
+#[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
+fn isabelle_does_not_fix_an_import_that_needs_a_change_to_root() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("needs_root");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, text) in [
+        (
+            "ROOT",
+            "session Xlint_Needs_Root = HOL +\n  theories\n    Top\n",
+        ),
+        ("Side.thy", "theory Side imports Main begin end\n"),
+        (
+            "Top.thy",
+            "theory Top imports Main Side begin\nlemma \"x = x\" by simp\nend\n",
+        ),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let command = [
+        isabelle(),
+        "xlint_server".into(),
+        "-d".into(),
+        dir.display().to_string(),
+    ];
+    let mut prover = Server::start(&command).unwrap();
+    prover.hello().unwrap();
+    let mut reported = Vec::new();
+    for file in prover.load_session("Xlint_Needs_Root").unwrap() {
+        prover.load(&file).unwrap();
+        reported.extend(
+            prover
+                .native_lint("unused_imports", &options())
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    assert!(reported[0].message.contains("ROOT"), "{reported:?}");
+    assert!(reported[0].edits.is_empty(), "{reported:?}");
+}
+
+#[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
+fn isabelle_definitions_stay_when_documents_or_other_sessions_use_them() {
+    use xlint::lints::definitions::Definitions;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("definitions_used");
+    std::fs::create_dir_all(dir.join("client")).unwrap();
+    let fun = |name: &str| {
+        format!(
+            "fun {name} :: \"'a list \\<Rightarrow> nat\" where\n  \"{name} [] = 0\"\n| \"{name} (x # xs) = Suc ({name} xs)\"\n\n"
+        )
+    };
+    let base = format!(
+        "theory Base\n  imports Main\nbegin\n\n{}{}{}{}{}text \\<open>See @{{thm cited.induct}}.\\<close>\n\nend\n",
+        fun("cited"),
+        fun("elsewhere"),
+        fun("greek\\<alpha>"),
+        fun("raw\\<beta>"),
+        fun("free")
+    );
+    for (name, text) in [
+        (
+            "ROOT",
+            "session Xlint_Base = HOL +\n  theories\n    Base\n\nsession Xlint_Client in client = HOL +\n  sessions\n    Xlint_Base\n  theories\n    Client\n",
+        ),
+        ("Base.thy", base.as_str()),
+        (
+            "client/More.thy",
+            "theory More\n  imports Xlint_Base.Base\nbegin\n\ntext \\<open>@{thm rawβ.induct}\\<close>\n\nend\n",
+        ),
+        (
+            "client/Client.thy",
+            "theory Client\n  imports Xlint_Base.Base More\nbegin\n\nthm elsewhere.induct greek\\<alpha>.induct\n\nend\n",
+        ),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let (mut prover, loaded, _) = server(dir.to_str().unwrap(), "Base.thy");
+    let options = Options {
+        definition_saving: -100.0,
+        ..options()
+    };
+    let found = findings(&mut prover, &Definitions, &loaded, &options);
+    assert_eq!(names(&loaded, &found), ["free"], "{found:?}");
+}
+
+#[test]
+#[ignore = "needs Isabelle with this checkout as a component"]
+fn isabelle_narrows_a_simp_call_that_names_a_rule_twice() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("simp_twice");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, text) in [
+        (
+            "ROOT",
+            "session Xlint_Twice = HOL +\n  theories\n    Twice\n",
+        ),
+        (
+            "Twice.thy",
+            "theory Twice\n  imports Main\nbegin\n\ndefinition small :: \"nat \\<Rightarrow> nat\" where \"small n = n + 1\"\n\nlemma \"small 0 = 1\"\n  by (simp add: small_def small_def)\n\nend\n",
+        ),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let (mut prover, loaded, _) = server(dir.to_str().unwrap(), "Twice.thy");
+    let decl = loaded.decls.iter().find(|d| !d.simps.is_empty()).unwrap();
+    let question = Question::new(decl, "narrow", Ask::Narrow { call: 0 }, 30_000);
+    let start = std::time::Instant::now();
+    let answers = prover.ask(&[question]).unwrap();
+    assert!(answers[0].closes(), "{answers:?}");
+    // a lost answer would wait for the server's watchdog, two minutes
+    assert!(start.elapsed().as_secs() < 100);
 }

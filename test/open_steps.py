@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check faster_step on `apply` and `qed` steps. ISABELLE names the executable, default `isabelle`."""
+"""Check faster_step on `apply` and `qed` steps. ISABELLE and XLINT name the executables, as in check.py."""
 import os
 import re
 import subprocess
@@ -14,8 +14,10 @@ FASTER = {"closes_one_goal": "apply", "leaves_a_changed_goal": "apply",
 
 
 def main():
-    command = [os.environ.get("ISABELLE", "isabelle"), "linter", "-l", "faster_step", "-d", str(HERE),
-               "-o", "faster_step_open=true", "Linter_Open_Steps"]
+    isabelle = os.environ.get("ISABELLE", "isabelle")
+    xlint = os.environ.get("XLINT", str(HERE.parent / "xlint/target/debug/xlint"))
+    command = [xlint, "-s", f"{isabelle} xlint_server -d {HERE} -o faster_step_open=true",
+               "-S", "Linter_Open_Steps", "-l", "faster_step"]
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode != 0:
         sys.exit(result.stdout[-2000:] + result.stderr[-2000:])

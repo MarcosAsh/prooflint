@@ -48,6 +48,8 @@ pub struct Options {
     pub simp_scope_slow_ms: u64,
     /// How many times faster the declaration has to be with its simp calls narrowed.
     pub simp_scope_speedup: f64,
+    /// `definitions` reports a fix that saves at least this share of the definition's time.
+    pub definition_saving: f64,
     /// Time limit of a `vacuous` or `constant` probe, in ms.
     pub probe_ms: u64,
 }
@@ -67,6 +69,7 @@ impl Default for Options {
             simp_hygiene_min: 100,
             simp_scope_slow_ms: 1000,
             simp_scope_speedup: 1.2,
+            definition_saving: 0.1,
             probe_ms: 10_000,
         }
     }
@@ -96,6 +99,7 @@ impl Options {
             "simp_hygiene_min" => self.simp_hygiene_min = parsed(name, value)?,
             "simp_scope_slow_ms" => self.simp_scope_slow_ms = parsed(name, value)?,
             "simp_scope_speedup" => self.simp_scope_speedup = parsed(name, value)?,
+            "definition_saving" => self.definition_saving = parsed(name, value)?,
             "probe_ms" => self.probe_ms = parsed(name, value)?,
             _ => return Err(format!("unknown option {name}")),
         }

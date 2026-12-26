@@ -26,7 +26,7 @@ const USAGE: &str = "Usage: xlint -s SERVER [-F] [-j N] [-l LINTS] [-L LOG] [-o 
   -o NAME=VAL  set an option (timeout_ms, factor, batch, runs, unused_ahead,
                faster_step_slow_ms, faster_step_speedup, faster_step_limit_ms,
                faster_step_budget_ms, simp_hygiene_min, simp_scope_slow_ms,
-               simp_scope_speedup, probe_ms)
+               simp_scope_speedup, definition_saving, probe_ms)
 
   run lints the files with -F on a copy of PROJECT, checks each fixed file,
   and adds the files up in OUT/summary.tsv; files that are done are skipped.

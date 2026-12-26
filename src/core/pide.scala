@@ -28,8 +28,6 @@ object Pide {
     def get(name: String): Option[String] = Properties.get(props, name)
     def long(name: String): Option[Long] = get(name).flatMap(Value.Long.unapply)
     def ms: Long = long("ms").getOrElse(0L)
-    def ms2: Long = long("ms2").getOrElse(0L)
-    def medians: Medians = Medians(ms, ms2)
   }
 
   type Answers = Map[String, Answer]
@@ -37,18 +35,10 @@ object Pide {
   val unanswered: Answer = Answer("unanswered")
 
 
-  /* An edited lemma gets linter_factor times the time of the lemma as written. Below a second,
-     timing noise alone could make it run out of time. */
-  val min_limit_ms = 1000L
-
-  def budget(original: Answer, options: Options): Long =
-    (original.ms * options.real("linter_factor")).toLong max min_limit_ms
-
-
-  /* The checked session with the queries loaded. Definitions are commands like `datatype` and
-     `fun`; goals are all theory-level proofs; snapshots are of the session's own theories. */
-  sealed case class Checked(session: Headless.Session, lemmas: List[Lemma], definitions: List[Lemma],
-    goals: List[Lemma], hol: Boolean, dir: Path, snapshots: List[Document.Snapshot])
+  /* The checked session with the queries loaded. Goals are all theory-level proofs; snapshots are
+     of the session's own theories. */
+  sealed case class Checked(session: Headless.Session, lemmas: List[Lemma], goals: List[Lemma],
+    hol: Boolean, dir: Path, snapshots: List[Document.Snapshot])
 
   /* Check the session once, read its lemmas and run body. With imported, the lemmas of imported
      theories that no heap holds count as the session's own. */
@@ -74,11 +64,7 @@ object Pide {
       val goals = if (imported) snapshots.flatMap(Lemma.read_goals(state, _)) else Nil
       progress.echo(lemmas.count(_.ok).toString + " of " + lemmas.length + " lemmas check")
 
-      val own_files = deps(session_name).proper_session_theories.map(_.path)
-      val downstream = Downstream.make(structure, session_name, own_files, all_snapshots)
-      val definitions = own.flatMap(name => Lemma.definitions(state, all_snapshots(name), downstream(name)))
-
-      body(Checked(session, lemmas, definitions, goals, hol, structure(session_name).dir, snapshots))
+      body(Checked(session, lemmas, goals, hol, structure(session_name).dir, snapshots))
     }
   }
 
@@ -174,124 +160,32 @@ object Pide {
     if (!session.is_ready)
       error("Prover died with " + out + " questions out, prover log:\n" + session.syslog.content())
 
-  def run(
-    options: Options,
-    session_name: String,
-    lints: List[Lint],
-    dirs: List[Path] = Nil,
-    progress: Progress = new Progress
-  ): List[Finding] =
-    check(options, session_name, dirs, progress) { checked =>
-      val log = proper_string(options.string("linter_log")).map(Path.explode)
-      val batch = options.int("linter_batch")
-      val resume = options.bool("linter_resume")
-      lints.flatMap { lint =>
-        val targets = lint.targets(checked)
-        val answers =
-          rounds(checked.session, lint.name, progress, log, batch, resume)(lint.ask(targets, _, options))
-        lint.read(checked, options) ::: lint.report(targets, answers, options)
-      }
-    }
-
-  /* Ask in rounds until next has no new questions. A big round goes in batches, since thousands of
-     questions at once fill the heap. With resume, the answers in the log are not asked again. */
-  def rounds(session: Headless.Session, name: String, progress: Progress, log: Option[Path] = None,
-      batch: Int = 500, resume: Boolean = false)(next: Answers => List[Question]): Answers = {
-    var answers: Answers = if (resume) log.map(read_log(_, name)).getOrElse(Map.empty) else Map.empty
-    if (answers.nonEmpty) progress.echo(name + ": " + answers.size + " answers from the log")
-    def new_questions(): List[Question] =
-      next(answers).filterNot(question => answers.contains(question.key)).distinctBy(_.key)
-
-    var round = new_questions()
-    while (round.nonEmpty) {
-      val (serial, parallel) = round.partition(_.serial)
-      progress.echo(name + ": asking " + round.length + " questions" +
-        (if (serial.isEmpty) "" else ", " + serial.length + " one at a time"))
-      /* Answers are logged as they come, so that a killed run can resume. A lost one waits for
-         the end of the round, when its retry has answered. */
-      var logged = Set.empty[String]
-      def ask_logged(questions: List[Question]): Unit = {
-        val asked = ask(session, questions, progress)
-        answers ++= asked
-        val settled = questions.filterNot(question => lost(asked(question.key).verdict))
-        log.foreach(write_log(_, name, settled, answers))
-        logged ++= settled.map(_.key)
-      }
-      try {
-        parallel.grouped(batch max 1).foreach(ask_logged)
-        serial.foreach(question => ask_logged(List(question)))
-        answers ++= retry(session, name, parallel, answers, progress)
-      }
-      finally { log.foreach(write_log(_, name, round.filterNot(question => logged(question.key)), answers)) }
-      round = new_questions()
-    }
-    answers
-  }
-
   /* A question cut short among many, by a stack overflow in its thread say, or given up by the
      watchdog, gets one more try alone; what it answers then stands. */
   val lost: Set[String] = Set("interrupted", "unanswered")
 
-  def retry(session: Headless.Session, name: String, questions: List[Question], answers: Answers,
+  private def retry(session: Headless.Session, name: String, questions: List[Question], answers: Answers,
       progress: Progress): Answers = {
     val again = questions.filter(question => lost(answers(question.key).verdict))
     if (again.nonEmpty) progress.echo(name + ": asking " + again.length + " cut-short questions again, one at a time")
     again.foldLeft(Map.empty: Answers)((retried, question) => retried ++ ask(session, List(question), progress))
   }
 
-  private val log_rows = 500
+  /* Thousands of questions at once fill the heap. */
+  private val batch = 500
 
-  /* One TSV row per question: lint, function, key, args, verdict, then the answer's properties.
-     A round cut short by an error logs its missing answers as unanswered. */
-  private def write_log(path: Path, lint: String, questions: List[Question], answers: Answers): Unit = {
-    def clean(s: String): String = s.replaceAll("[\t\n\r]", " ").nn
-    def row(question: Question): String = {
-      val answer = answers.getOrElse(question.key, unanswered)
-      val fields =
-        List(lint, question.function, question.key, question.args.mkString(" | "), answer.verdict) :::
-          answer.props.map({ case (name, value) => name + "=" + value })
-      fields.map(clean).mkString("\t") + "\n"
+  /* All questions, then those that were cut short again, one at a time. */
+  def ask_all(session: Headless.Session, name: String, questions: List[Question], progress: Progress): Answers =
+    if (questions.isEmpty) Map.empty
+    else {
+      val answers = questions.grouped(batch).map(ask(session, _, progress)).foldLeft(Map.empty: Answers)(_ ++ _)
+      answers ++ retry(session, name, questions, answers, progress)
     }
-    for (group <- questions.grouped(log_rows)) File.append(path, group.map(row).mkString)
-  }
 
-  /* The lint's answers in an earlier run's log. Lost rows and a last row cut short by a kill
-     are dropped. Tabs and line breaks in an answer come back as spaces. */
-  private def read_log(path: Path, lint: String): Answers = {
-    var answers: Answers = Map.empty
-    if (path.is_file) {
-      val kept = path.ext("kept")
-      val whole = Bytes.read_file(path, offset = File.size(path) - 1).text == "\n"
-      using(java.nio.file.Files.newBufferedReader(path.java_path, UTF8.charset)) { reader =>
-        using(java.nio.file.Files.newBufferedWriter(kept.java_path, UTF8.charset)) { writer =>
-          var line = reader.readLine()
-          while (line != null) {
-            val following = reader.readLine()
-            val keep =
-              space_explode('\t', line) match {
-                case _ if following == null && !whole => false
-                /* From a linter that did not check edits for oracles. */
-                case `lint` :: ("linter_run" | "linter_names") :: _ :: _ :: "closes" :: props
-                if !props.contains("oracles=checked") => false
-                case `lint` :: _ :: key :: _ :: verdict :: props =>
-                  if (!lost(verdict)) answers += (key -> Answer(verdict, props.flatMap(Properties.Eq.unapply)))
-                  !lost(verdict)
-                case _ => true
-              }
-            if (keep) { writer.write(line); writer.write('\n') }
-            line = following
-          }
-        }
-      }
-      Isabelle_System.move_file(kept, path)
-    }
-    answers
-  }
-
-  /* Sledgehammer and try0 need HOL, the rule statistics an Isabelle built with etc/simpstats.patch. */
+  /* Sledgehammer needs HOL, the rule statistics an Isabelle built with etc/simpstats.patch. */
   private def load_queries(session: Headless.Session, hol: Boolean): Unit = {
     val theories =
-      "Linter_Query" :: (if (hol) List("Linter_Sledgehammer", "Linter_Try0") else Nil) :::
+      "Linter_Query" :: (if (hol) List("Linter_Sledgehammer") else Nil) :::
         (if (Simp_Hygiene.available) List("Linter_Rule_Stats") else Nil)
     val query_dir = Path.explode("$ISABELLE_LINTER_HOME/ml").absolute.implode
     if (!session.use_theories(theories, master_dir = query_dir).ok)
@@ -370,23 +264,4 @@ object Pide {
       }.toList
     found.find(_.verdict != "interrupted").orElse(found.headOption)
   }
-}
-
-
-/* The median times of a lemma or step as written and with its fix (linter_time, linter_runs). */
-sealed case class Medians(before: Long, after: Long)
-
-/* A fix is the lemma's new text, checked alone. Its edit replaces one range, so that fixes of
-   disjoint ranges in one lemma can be combined. */
-sealed case class Finding(lint: String, lemma: Lemma, line: Int, message: String, fix: Option[String] = None,
-  edit: Option[(Text.Range, String)] = None)
-
-/* A lint's ask is called in rounds with all answers so far, until it asks nothing new; then report
-   turns the answers into findings. read finds what the check shows without any question. */
-abstract class Lint {
-  def name: String
-  def ask(lemmas: List[Lemma], answers: Pide.Answers, options: Options): List[Pide.Question]
-  def report(lemmas: List[Lemma], answers: Pide.Answers, options: Options): List[Finding]
-  def read(checked: Pide.Checked, options: Options): List[Finding] = Nil
-  def targets(checked: Pide.Checked): List[Lemma] = checked.lemmas.filter(_.ok)
 }

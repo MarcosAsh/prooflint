@@ -52,39 +52,4 @@ fun check_goal limit expected states (result as (v, fields)) =
         else ("fails", ("message", "leaves other subgoals") :: fields)
     | res => (verdict res, fields @ failure res));
 
-(*linter_try_open KIND M G: `KIND M`, where KIND is apply or qed; goal is the digest of what an
-  `apply` leaves, which must be G unless G is empty.*)
-val _ =
-  register "linter_try_open" (fn limit => fn [kind, text, expected] => fn st =>
-    let val (res, t) = timed limit (run_step kind st text) in
-      (case res of
-        Exn.Res state => check_goal limit expected (the_list state) ("closes", times t)
-      | _ => (verdict res, times t @ failure res))
-    end);
-
-(*linter_time N KIND A B: `KIND A` and `KIND B` N times each, where KIND is by, apply or qed;
-  ms, ms2, cpu, cpu2, gc, gc2 are medians.*)
-val _ =
-  register "linter_time" (fn limit => fn [n, kind, a, b] => fn st =>
-    let
-      fun run text = timed limit (run_step kind st text);
-      val runs = map (fn _ => (run a, run b)) (1 upto the (Int.fromString n));
-      val verdicts = map (apply2 (apfst verdict)) runs;
-      val medians = pair_medians [("ms", #elapsed), ("cpu", #cpu), ("gc", #gc)] verdicts;
-      fun left (Exn.Res state, _) = the_list state
-        | left _ = [];
-    in
-      if all_close verdicts
-      then check_goal limit "" (maps (fn (x, y) => left x @ left y) runs) ("closes", medians)
-      else ("fails", medians)
-    end);
-
-(*linter_subgoal M I C: `apply M`, then C on subgoal I alone, which it must close.*)
-val _ =
-  register "linter_subgoal" (fn limit => fn [first, i, text] => fn st =>
-    let
-      val after = apply_text first (Toplevel.proof_of st);
-      val (res, t) = timed limit (close_first text (Proof.prefer (the (Int.fromString i)) after));
-    in (verdict res, times t @ failure res) end);
-
 end;

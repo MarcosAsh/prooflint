@@ -35,8 +35,9 @@ Isabelle2026 (for Isabelle2025-2, use the `isabelle2025-2` branch):
 ```bash
 isabelle components -u ~/dev/prooflint
 isabelle scala_build
-isabelle linter -d DIR SESSION       # report
-isabelle linter -F -d DIR SESSION    # also apply the fixes
+(cd xlint && cargo build)
+xlint -s "isabelle xlint_server -d DIR" -S SESSION       # report
+xlint -s "isabelle xlint_server -d DIR" -S SESSION -F    # also apply the fixes
 ```
 
 Lean 4, from inside the project to lint:
@@ -73,9 +74,9 @@ The rows count different things, so they do not compare directly. See [docs/samp
 ## How it works
 
 Each suggestion is a question to the prover: "does this lemma still check without `h1`?" It is
-reported only when the answer is yes. The Isabelle linter (`src/`, `ml/`) asks through PIDE. The
-other provers go through `xlint/`, a Rust core that talks to one small server per prover
-(`provers/`).
+reported only when the answer is yes. The lints are in `xlint/`, a Rust core that talks to one
+server per prover (`provers/`). Isabelle's server is in Scala and ML (`src/`, `ml/`), as Isabelle
+only opens sessions through its Scala library.
 
 ## Licence
 

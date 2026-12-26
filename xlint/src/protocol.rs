@@ -38,7 +38,8 @@ pub struct Piece {
     pub text: String,
     pub range: Range,
     pub line: usize,
-    /// Texts `definitions` tries in place of the range. An empty one deletes it.
+    /// Texts `definitions` tries in place of the range. An empty text deletes it. If the
+    /// list is empty, xlint sends `Ask::Replace`.
     #[serde(default)]
     pub replacements: Vec<String>,
     /// The list the piece is an item of, brackets included, which goes once all its items go.
@@ -76,7 +77,8 @@ pub struct Decl {
     pub ok: bool,
     #[serde(default)]
     pub steps: Vec<Step>,
-    /// Simplifier calls that use the whole simp set, which `simp_scope` narrows.
+    /// Simplifier calls that use the whole simp set, which `simp_scope` narrows. Isabelle
+    /// also has `note ...[simp]` here.
     #[serde(default)]
     pub simps: Vec<Step>,
     #[serde(default)]
@@ -147,6 +149,8 @@ pub enum Ask {
     Suggest { step: usize },
     /// The simplifier call number `call` restricted to the rules it used, as suggestions.
     Narrow { call: usize },
+    /// The replacements of piece number `piece`, as suggestions.
+    Replace { piece: usize },
     /// Check the declaration as written and count what its simplifier calls tried.
     Stats,
     /// Run `tactic` on the goal the prover builds for `claim` from the declaration.
@@ -251,10 +255,6 @@ pub enum Request {
     Lint {
         name: String,
         timeout_ms: u64,
-        runs: u32,
-        factor: f64,
-        simp_scope_slow_ms: u64,
-        simp_scope_speedup: f64,
     },
 }
 
