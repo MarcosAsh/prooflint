@@ -26,7 +26,7 @@ sealed case class Cmd(command: Command, offset: Int) {
     }
   }
 
-  def body: List[Tok] = tokens.drop(1)
+  def body: List[Tok] = Syntax.skip_tags(tokens.drop(1))
   def range: Text.Range = Text.Range(tokens.head.range.start, tokens.last.range.stop)
 
   /* The end of the whole span, with any formal comment after the last token. */
@@ -40,15 +40,26 @@ object Cmd {
       .map({ case (command, offset) => Cmd(command, offset) }).filter(_.tokens.nonEmpty).toList
 }
 
-/* Something the unused lint might delete from a lemma: an assumption, fact, `have` or `apply`.
-   Its range is what to delete, which may be wider than its text. Whole is its list with keyword,
-   which xlint deletes once all items go, as it does not tidy. */
+/* The deletion range can include white space. The last item takes its whole list and keyword. */
 sealed case class Piece(kind: String, text: String, range: Text.Range, line: Int,
   whole: Option[Text.Range] = None)
 
-/* A `by` step, whose goal is the state after the command before it; split is `by M1 M2` as (M1, M2). */
+/* A `by`, `apply` or `qed` step, whose goal is the state after the command before it; split is
+   `by M1 M2` as (M1, M2). */
 sealed case class Step(goal: Cmd, cmd: Cmd, methods: String, facts: List[String],
-  split: Option[(String, String)] = None)
+  split: Option[(String, String)] = None) {
+  def kind: String = cmd.name
+  def range: Text.Range = Text.Range(cmd.body.head.range.start, cmd.body.last.range.stop)
+
+  /* The step's methods may touch the text around them, as in `by(simp)end`, where another method
+     needs a space. */
+  def spaced(text: String, method: String): String = {
+    def touches(i: Int): Boolean = text.isDefinedAt(i) && !Character.isWhitespace(text(i))
+    val before = if (touches(range.start - 1) && !method.startsWith("(")) " " else ""
+    val after = if (touches(range.stop) && !method.endsWith(")")) " " else ""
+    before + method + after
+  }
+}
 
 
 /* A lemma, or a single command like `datatype` for the definition lints. */
@@ -72,26 +83,58 @@ sealed case class Lemma(theory: Document.Node.Name, text: String, lines: Lines,
 
   def replace_all(edits: List[(Text.Range, String)]): String = Lemma.edit(source, start, edits)
 
-  /* The source with the ranges deleted, then tidied of any keyword left empty. */
-  def without(ranges: List[Text.Range]): String = {
+  /* Isabelle keeps no unnamed result, so a check of the result runs the text, this lemma's or an
+     edit of it, with a name. */
+  def named(edited: String): String = {
+    /* `private` and `qualified` come before the command's name. */
+    val after = cmds.head.tokens.dropWhile(!_.is(cmds.head.name)).drop(1)
+    val body = Syntax.skip_tags(after)
+    val rest = if (body.headOption.exists(_.is("("))) Syntax.take_group(body, "(", ")")._2 else body
+    rest match {
+      case n :: t :: _ if !n.is("[") && !Lemma.elements.exists(n.is) && (t.is(":") || t.is("[")) => edited
+      case t :: _ =>
+        val at = t.range.start - start
+        val attributes = t.is("[")
+        /* Without its attributes the edit is `lemma : A`, which must still fail. */
+        if (attributes && !edited.startsWith("[", at)) edited
+        else if (!edited.startsWith(source.substring(0, at).nn)) edited
+        else edited.substring(0, at).nn + "linter_result" + (if (attributes) " " else ": ") + edited.substring(at)
+      case Nil => edited
+    }
+  }
+
+  private lazy val lists = pieces.groupBy(_.whole)
+
+  /* A deleted `have` can contain other deletions. */
+  def without(dropped: List[Piece]): String = {
+    val removed = dropped.toSet
+    val ranges = dropped.map { piece =>
+      piece.whole match {
+        case Some(whole) if lists(piece.whole).forall(removed) => whole
+        case _ => piece.range
+      }
+    }
     val merged =
       ranges.sortBy(_.start).foldLeft(List.empty[Text.Range]) {
         case (last :: done, next) if next.start <= last.stop => Text.Range(last.start, last.stop max next.stop) :: done
         case (done, next) => next :: done
       }
-    val deleted =
-      merged.foldLeft(source)((text, range) => text.substring(0, range.start - start).nn + text.substring(range.stop - start))
-    Syntax.tidy(deleted)
+    merged.foldLeft(source)((text, range) => text.substring(0, range.start - start).nn + text.substring(range.stop - start))
   }
 
 
   /* `by` steps */
 
-  lazy val steps: List[Step] =
-    for ((goal, cmd) <- cmds.zip(cmds.tail) if cmd.name == "by") yield {
+  lazy val steps: List[Step] = steps_of(Set("by"))
+
+  /* `apply` steps, and `qed` with a method. */
+  lazy val open_steps: List[Step] = steps_of(Set("apply", "qed"))
+
+  private def steps_of(kinds: Set[String]): List[Step] =
+    for ((goal, cmd) <- cmds.zip(cmds.tail) if kinds(cmd.name) && cmd.body.nonEmpty) yield {
       val methods = text.substring(cmd.body.head.range.start, cmd.body.last.range.stop).nn
       val facts = Syntax.method_facts(cmd.body).map(_.map(_.source).mkString)
-      Step(goal, cmd, methods, facts, split(cmd.body))
+      Step(goal, cmd, methods, facts, if (cmd.name == "by") split(cmd.body) else None)
     }
 
   private def split(body: List[Tok]): Option[(String, String)] = {
@@ -194,6 +237,10 @@ sealed case class Lemma(theory: Document.Node.Name, text: String, lines: Lines,
 
 
 object Lemma {
+  /* What can follow `lemma` in place of a name. */
+  val elements: Set[String] =
+    Set("fixes", "constrains", "assumes", "defines", "notes", "includes", "shows", "obtains")
+
   /* In an interactive PIDE session a lemma with `sorry` or `\<proof>` closes without a real proof. */
   val cheats: Set[String] = Set("sorry", "\\<proof>", "oops")
 
@@ -203,14 +250,25 @@ object Lemma {
   }
 
   /* A lemma is ok if every command checked and none of them cheats. */
-  def read(state: Document.State, snapshot: Document.Snapshot): List[Lemma] = {
+  def read(state: Document.State, snapshot: Document.Snapshot): List[Lemma] =
+    read_proofs(state, snapshot, cmd => theorem_commands(cmd.name))
+
+  /* Every proof that starts at theory level, such as those of `interpretation` and `termination`.
+     Only for timing: the lints edit statements, which these may not have. */
+  def read_goals(state: Document.State, snapshot: Document.Snapshot): List[Lemma] =
+    read_proofs(state, snapshot, cmd => Keyword.theory_goal_kinds(cmd.kind))
+
+  private def read_proofs(state: Document.State, snapshot: Document.Snapshot,
+      opens: Cmd => Boolean): List[Lemma] = {
     val text = snapshot.node.source
     val lines = Lines(text)
     val cmds = Cmd.read(snapshot.node)
     for {
       (cmd, i) <- cmds.zipWithIndex
-      if theorem_commands(cmd.name) && i > 0
+      if opens(cmd) && i > 0
       end <- goal_end(cmds, i)
+      /* A `lift_definition` can need no proof. */
+      if !cmds.slice(i + 1, end + 1).exists(c => Keyword.theory_goal_kinds(c.kind))
     } yield {
       val lemma = cmds.slice(i, end + 1)
       Lemma(snapshot.node_name, text, lines, cmds(i - 1), lemma, lemma.forall(checked(state, snapshot)))

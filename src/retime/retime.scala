@@ -25,7 +25,7 @@ object Retime {
   def same_file(a: Path, b: Path): Boolean = a.canonical_file == b.canonical_file
 
   def find_steps(checked: Pide.Checked, rows: List[Row]): List[(Row, Option[(Lemma, Step)])] = {
-    val steps = for (lemma <- checked.lemmas if lemma.ok; step <- lemma.steps) yield (lemma, step)
+    val steps = for (lemma <- checked.goals if lemma.ok; step <- lemma.steps) yield (lemma, step)
     val index = Synchronized(Map.empty[String, Symbol.Index])
     def decode(lemma: Lemma, offset: Int): Int =
       index.change_result { indices =>

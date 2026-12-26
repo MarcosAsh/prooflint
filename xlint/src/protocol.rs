@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Range {
     pub start: usize,
     pub stop: usize,
@@ -22,14 +22,24 @@ pub struct Edit {
     pub text: String,
 }
 
+impl Edit {
+    pub fn delete(range: Range) -> Edit {
+        Edit {
+            range,
+            text: String::new(),
+        }
+    }
+}
+
 /// Something `unused` might delete. Its range may be wider than its text.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Piece {
     pub kind: String,
     pub text: String,
     pub range: Range,
     pub line: usize,
-    /// Texts `definitions` tries in place of the range. An empty one deletes it.
+    /// Texts `definitions` tries in place of the range. An empty text deletes it. If the
+    /// list is empty, xlint sends `Ask::Replace`.
     #[serde(default)]
     pub replacements: Vec<String>,
     /// The list the piece is an item of, brackets included, which goes once all its items go.
@@ -37,20 +47,26 @@ pub struct Piece {
     pub whole: Option<Range>,
 }
 
-/// A proof step that closes its goal, like Isabelle's `by` or a terminal tactic.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A proof step, like Isabelle's `by` or a terminal tactic. All but `apply` close their goal.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Step {
+    /// The Isabelle command: `by`, `apply` or `qed`. Empty for the other provers.
+    #[serde(default)]
+    pub kind: String,
     pub text: String,
     pub range: Range,
     pub line: usize,
     /// Texts `faster_step` tries in place of the step.
     #[serde(default)]
     pub candidates: Vec<String>,
+    /// See `chance::score`, for Isabelle only.
+    #[serde(skip)]
+    pub score: Option<f64>,
 }
 
 /// A `theorem` with its proof, a `definition`, or the file's `imports` as one declaration, on
 /// which a run checks the whole file. `ok` is false if it did not check as written.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Decl {
     pub key: String,
     pub name: String,
@@ -61,7 +77,8 @@ pub struct Decl {
     pub ok: bool,
     #[serde(default)]
     pub steps: Vec<Step>,
-    /// Simplifier calls that use the whole simp set, which `simp_scope` narrows.
+    /// Simplifier calls that use the whole simp set, which `simp_scope` narrows. Isabelle
+    /// also has `note ...[simp]` here.
     #[serde(default)]
     pub simps: Vec<Step>,
     #[serde(default)]
@@ -110,6 +127,9 @@ pub struct Hello {
     /// Methods `faster_step` tries in place of a step.
     #[serde(default)]
     pub closers: Vec<String>,
+    /// Lints that need a prover-specific check, such as a session rebuild.
+    #[serde(default)]
+    pub native_lints: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -118,11 +138,19 @@ pub enum Ask {
     /// Check the declaration again with the edits applied, from the state before it.
     Run { edits: Vec<Edit> },
     /// Run `text` on the goal of step number `step` in place of that step.
-    Step { step: usize, text: String },
+    /// If `goal` is given, the step must leave the goal with that digest.
+    Step {
+        step: usize,
+        text: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        goal: String,
+    },
     /// More candidates for the step, from the prover's own tools.
     Suggest { step: usize },
     /// The simplifier call number `call` restricted to the rules it used, as suggestions.
     Narrow { call: usize },
+    /// The replacements of piece number `piece`, as suggestions.
+    Replace { piece: usize },
     /// Check the declaration as written and count what its simplifier calls tried.
     Stats,
     /// Run `tactic` on the goal the prover builds for `claim` from the declaration.
@@ -150,8 +178,30 @@ pub struct Question {
     pub serial: bool,
 }
 
+impl Question {
+    /// `what` tells the question from the declaration's others.
+    pub fn new(decl: &Decl, what: &str, ask: Ask, timeout_ms: u64) -> Question {
+        Question {
+            key: format!("{}:{what}", decl.key),
+            decl: decl.key.clone(),
+            ask,
+            timeout_ms,
+            runs: 1,
+            serial: false,
+        }
+    }
+
+    pub fn timed(self, runs: u32) -> Question {
+        Question {
+            runs,
+            serial: true,
+            ..self
+        }
+    }
+}
+
 /// `ms` has one time per run, of the edited declaration or step alone.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
     pub key: String,
     pub verdict: String,
@@ -159,6 +209,9 @@ pub struct Answer {
     pub ms: Vec<u64>,
     #[serde(default)]
     pub message: String,
+    /// The digest of the goal that an `apply` left.
+    #[serde(default)]
+    pub goal: String,
     #[serde(default)]
     pub suggestions: Vec<String>,
     #[serde(default)]
@@ -170,10 +223,7 @@ impl Answer {
         Answer {
             key: key.to_string(),
             verdict: "unanswered".to_string(),
-            ms: Vec::new(),
-            message: String::new(),
-            suggestions: Vec::new(),
-            rules: Vec::new(),
+            ..Answer::default()
         }
     }
 
@@ -192,8 +242,20 @@ impl Answer {
 #[serde(tag = "request", rename_all = "snake_case")]
 pub enum Request {
     Hello,
-    Load { file: String },
-    Ask { question: Question },
+    Load {
+        file: String,
+    },
+    /// Check all files of a session. A later `Load` of one does not check it again.
+    LoadSession {
+        session: String,
+    },
+    Ask {
+        question: Question,
+    },
+    Lint {
+        name: String,
+        timeout_ms: u64,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -202,12 +264,18 @@ pub enum Response {
     Hello {
         hello: Hello,
     },
+    Session {
+        files: Vec<String>,
+    },
     Loaded {
         #[serde(flatten)]
         file: File,
     },
     Answer {
         answer: Answer,
+    },
+    Findings {
+        findings: Vec<crate::lint::Finding>,
     },
     Error {
         message: String,

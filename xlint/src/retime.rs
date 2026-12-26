@@ -50,17 +50,13 @@ pub fn file_steps(
         let (verdict, runs_ms) = match found {
             None => ("not_found".to_string(), Vec::new()),
             Some((decl, step)) => {
-                let question = Question {
-                    key: format!("{}:{}:retime", decl.key, row.offset),
-                    decl: decl.key.clone(),
-                    ask: Ask::Step {
-                        step,
-                        text: decl.steps[step].text.clone(),
-                    },
-                    timeout_ms,
-                    runs,
-                    serial: true,
+                let ask = Ask::Step {
+                    step,
+                    text: decl.steps[step].text.clone(),
+                    goal: String::new(),
                 };
+                let what = format!("{}:retime", row.offset);
+                let question = Question::new(decl, &what, ask, timeout_ms).timed(runs);
                 match prover.ask(std::slice::from_ref(&question))?.pop() {
                     Some(answer) if answer.closes() => (answer.verdict, answer.ms),
                     Some(answer) => (answer.verdict, Vec::new()),

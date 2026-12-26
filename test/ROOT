@@ -1,5 +1,5 @@
 session Linter_Example = HOL +
-  description "Example theories (isabelle linter -d test Linter_Example)."
+  description "Example theories (test/check.py)."
   theories
     Example
     Unused
@@ -10,15 +10,15 @@ session Linter_Example = HOL +
     Def_Lints_Use
     Def_Lints_Code
     Simp_Scope
+    Oracles
 
 session Linter_Simp_Hygiene in simp_hygiene = HOL +
-  description "simp_hygiene example, needs etc/simpstats.patch
-    (isabelle linter -d test -o simp_hygiene_min=100 Linter_Simp_Hygiene)."
+  description "simp_hygiene example, needs etc/simpstats.patch (docs/isabelle.md)."
   theories
     Simp_Hygiene
 
 session Linter_Imports in imports = HOL +
-  description "Example theories for unused_imports (isabelle linter -l unused_imports -d test Linter_Imports)."
+  description "Example theories for unused_imports."
   theories
     Imports_User
 
@@ -38,3 +38,8 @@ session Linter_Parent_Client in "parent/client" = HOL +
     Linter_Parent_Lib
   theories
     Parent_Client
+
+session Linter_Open_Steps in open_steps = HOL +
+  description "faster_step on `apply` and `qed` (test/open_steps.py)."
+  theories
+    Open_Steps

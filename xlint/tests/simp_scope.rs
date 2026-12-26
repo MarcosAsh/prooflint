@@ -25,7 +25,7 @@ fn call(text: &str, after: usize) -> Step {
             stop: start + text.len(),
         },
         line: 1 + SOURCE[..start].matches('\n').count(),
-        candidates: Vec::new(),
+        ..Step::default()
     }
 }
 
@@ -52,15 +52,12 @@ impl Prover for Fake {
             },
             line: 1,
             ok: true,
-            steps: Vec::new(),
             simps: simps(),
-            pieces: Vec::new(),
-            probes: Vec::new(),
+            ..Decl::default()
         };
         Ok(File {
             decls: vec![decl],
-            diagnostics: Vec::new(),
-            commands: Vec::new(),
+            ..File::default()
         })
     }
 

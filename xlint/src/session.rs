@@ -1,8 +1,9 @@
 //! Lint files, each with its own server, and report them in the order they were given.
 
-use crate::lint::Options;
+use crate::lint::{Finding, Lint, Options};
+use crate::lints::unused::UnusedImports;
 use crate::prover::{Prover, Result};
-use crate::{fix, jobs, lints, rounds};
+use crate::{chance, fix, jobs, lints, rounds};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,7 +28,13 @@ fn part(log: &Path, index: usize) -> PathBuf {
 
 impl Session<'_> {
     fn lint_file(&self, prover: &mut dyn Prover, file: &str, log: Option<&Path>) -> Result<Linted> {
-        let loaded = prover.load(file)?;
+        let read = || std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"));
+        // before the prover reads it, so that no change in between is missed
+        let before = read();
+        let mut loaded = prover.load(file)?;
+        if self.options.faster_step_budget_ms > 0 && file.ends_with(".thy") {
+            chance::add_scores(&read()?, &mut loaded.decls);
+        }
         let decls = &loaded.decls;
         let theorems = decls.iter().filter(|d| d.ok && d.kind == "theorem");
         eprintln!(
@@ -43,9 +50,25 @@ impl Session<'_> {
             {
                 continue;
             }
+            if let Some(checked) = prover.native_lint(lint.name(), self.options)? {
+                if let Some(log) = log {
+                    let file = file.replace(['\t', '\n'], " ");
+                    let row = format!(
+                        "{}\t{file}\tlint\tchecked\t\t{} findings\n",
+                        lint.name(),
+                        checked.len()
+                    );
+                    append(log, row.as_bytes())?;
+                }
+                findings.extend(checked);
+                continue;
+            }
             let answers = rounds::run(prover, lint.as_ref(), decls, self.options, log)?;
             findings.extend(lint.read(&loaded));
             findings.extend(lint.report(decls, &answers, self.options));
+        }
+        if self.fix {
+            hold_back_imports(&mut findings);
         }
         let mut report = String::new();
         for finding in &findings {
@@ -58,7 +81,10 @@ impl Session<'_> {
         if self.fix {
             let (edits, fixed) = fix::disjoint(&findings);
             if !edits.is_empty() {
-                let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+                let text = before?;
+                if read()? != text {
+                    return Err(format!("not fixed, the file changed:\n{report}"));
+                }
                 std::fs::write(file, fix::apply(&text, &edits)?)
                     .map_err(|e| format!("{file}: {e}"))?;
                 let _ = writeln!(report, "Fixed {fixed} findings in {file}");
@@ -68,6 +94,51 @@ impl Session<'_> {
             report,
             findings: findings.len(),
         })
+    }
+
+    /// Lints all files of a session with one prover. Returns the same counts as `lint_files`.
+    pub fn lint_session(
+        &self,
+        prover: &mut dyn Prover,
+        name: &str,
+        out: &mut dyn Write,
+    ) -> Result<(usize, usize)> {
+        let imports = UnusedImports.name();
+        let named = self.lints.unwrap_or(&[]);
+        // the prover checks the other fixes with the old imports
+        let (alone, others) = named.iter().partition::<Vec<_>, _>(|lint| *lint == imports);
+        if self.fix && !alone.is_empty() && !others.is_empty() {
+            return Err(format!("-F needs {imports} in a run of its own"));
+        }
+        // it checks the session again for every file, so it only runs by name
+        let default: Vec<String> = lints::all()
+            .iter()
+            .map(|lint| lint.name().to_string())
+            .filter(|lint| lint != imports)
+            .collect();
+        let session = Session {
+            lints: self.lints.or(Some(&default)),
+            ..*self
+        };
+
+        let files = prover.load_session(name)?;
+        if files.is_empty() {
+            return Err(format!("session {name} has no theories to check"));
+        }
+        let (mut findings, mut failed) = (0, 0);
+        for file in files {
+            match session.lint_file(prover, &file, self.log) {
+                Ok(linted) => {
+                    findings += linted.findings;
+                    let _ = out.write_all(linted.report.as_bytes());
+                }
+                Err(message) => {
+                    failed += 1;
+                    eprintln!("*** {file}: {message}");
+                }
+            }
+        }
+        Ok((findings, failed))
     }
 
     /// Reports and the question log come out in file order. A file that fails is named on
@@ -115,6 +186,24 @@ impl Session<'_> {
             },
         );
         error.map_or(Ok((findings, failed)), Err)
+    }
+}
+
+/// The other fixes were checked with the old imports, so both cannot go in at once.
+fn hold_back_imports(findings: &mut [Finding]) {
+    let imports = UnusedImports.name();
+    if !findings
+        .iter()
+        .any(|f| f.lint != imports && !f.edits.is_empty())
+    {
+        return;
+    }
+    for finding in findings.iter_mut() {
+        if finding.lint == imports && !finding.edits.is_empty() {
+            finding.edits.clear();
+            finding.message +=
+                "\n  not fixed: the other fixes were checked with it, so run this lint again alone";
+        }
     }
 }
 

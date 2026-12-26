@@ -18,18 +18,11 @@ fun us t = string_of_int (Time.toMicroseconds t);
 
 (* the run *)
 
-fun new_facts st0 st =
-  let
-    fun global_facts s = Global_Theory.facts_of (Toplevel.theory_of s);
-    fun local_facts s = Proof_Context.facts_of (Toplevel.context_of s);
-    fun added f = Facts.dest_static false [f st0] (f st);
-  in maps #2 (added global_facts @ added local_facts) end;
-
 (*The named theorems the lemma's proof uses.*)
 fun run st0 text () =
   let
     val st = Linter_Query.run_state st0 text ();
-    val deps = Thm_Deps.thm_deps (Toplevel.theory_of st) (new_facts st0 st);
+    val deps = Thm_Deps.thm_deps (Toplevel.theory_of st) (Linter_Query.new_facts st0 st);
   in Thm_Name.Set.make (map #2 deps) end;
 
 

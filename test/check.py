@@ -2,7 +2,8 @@
 """Compare the linter's findings on the test session with test/expected.txt.
 
 Usage: test/check.py            run the linter and compare (ISABELLE names the executable,
-                                default `isabelle`; its linter component must be this checkout)
+                                default `isabelle`; its linter component must be this checkout;
+                                XLINT the core, default xlint/target/debug/xlint)
        test/check.py OUTPUT     compare a saved output
        test/check.py -u [OUTPUT]  write expected.txt instead
 
@@ -23,11 +24,16 @@ HERE = Path(__file__).resolve().parent
 EXPECTED = HERE / "expected.txt"
 # thresholds well under the examples' times, so a faster machine reports the same findings
 ISABELLE = os.environ.get("ISABELLE", "isabelle")
-COMMAND = [ISABELLE, "linter", "-d", str(HERE), "-o", "faster_step_slow=0", "-o", "fun_slow=0.3",
-           "-o", "simp_scope_slow=0.1", "Linter_Example"]
+XLINT = os.environ.get("XLINT", str(HERE.parent / "xlint/target/debug/xlint"))
+COMMAND = [XLINT, "-s", f"{ISABELLE} xlint_server -d {HERE}", "-S", "Linter_Example", "-o", "factor=5",
+           "-o", "faster_step_slow_ms=0", "-o", "simp_scope_slow_ms=100"]
 HEADER = re.compile(r"^(.+\.thy):(\d+): \[(\w+)\] ?(.*)$")
-TIMED = {"datatype_plugins", "fun_to_primrec", "simp_scope"}
+TIMED = {"definitions", "simp_scope"}
 TOTAL = re.compile(r"^(\d+) findings?$", re.M)
+
+
+# o4's faster step adds an oracle
+FORBIDDEN = "Oracles.thy:30: [faster_step]"
 
 
 def place(path):
@@ -61,7 +67,7 @@ def run():
         sys.exit(f"`{ISABELLE}` runs the linter in {home or 'no component'}, not {HERE.parent}; set ISABELLE")
     result = subprocess.run(COMMAND, capture_output=True, text=True)
     if result.returncode != 0:
-        sys.exit(f"isabelle linter failed (exit {result.returncode}):\n{result.stderr[-2000:]}")
+        sys.exit(f"xlint failed (exit {result.returncode}):\n{result.stderr[-2000:]}")
     return result.stdout
 
 
@@ -76,6 +82,8 @@ def main():
         sys.exit(f"read {len(got)} findings, the linter's last line says {totals[-1] if totals else 'nothing'}")
     if not any(f.startswith("Simp_Only.thy:") and f.endswith("[faster_step]") for f in got):
         sys.exit("no faster_step finding in Simp_Only.thy, whose steps are slow on purpose")
+    if FORBIDDEN in got:
+        sys.exit(f"reported, but the edit adds an oracle: {FORBIDDEN}")
     if update:
         EXPECTED.write_text("\n\n".join(got) + "\n")
         return 0

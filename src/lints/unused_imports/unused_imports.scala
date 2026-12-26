@@ -67,8 +67,7 @@ object Unused_Imports {
       /* The question covers a whole theory's facts and derivations, not one lemma. */
       val timeout = Time.seconds(10 * options.real("linter_timeout"))
       val asked = checked.snapshots.flatMap(snapshot => question(snapshot, timeout).map(snapshot -> _))
-      val log = proper_string(options.string("linter_log")).map(Path.explode)
-      val answers = Pide.rounds(checked.session, name, progress, log, options.int("linter_batch"))(_ => asked.map(_._2))
+      val answers = Pide.ask_all(checked.session, name, asked.map(_._2), progress)
       val result =
         (for {
           (snapshot, q) <- asked
@@ -332,7 +331,7 @@ object Unused_Imports {
     List("fact", "simp rule", "constant", "type", "class").zip(counts)
       .map({ case (what, n) => plural(n, what, if (what == "class") "classes" else "") }).mkString(", ")
 
-  sealed case class Found(path: Path, line: Int, message: String)
+  sealed case class Found(line: Int, message: String)
 
   /* One finding per theory with removed imports, at the first of them. */
   private def finding(scope: Scope, result: Result, baseline: Round, uses: Map[String, Uses], thy: String): Found = {
@@ -356,133 +355,73 @@ object Unused_Imports {
 
     val text = File.read(scope.path(thy))
     val first = Patch.import_ranges(text)(removed.head._2)
-    Found(scope.path(thy), Lines(text).line(first.start), "[" + name + "] " + lines.mkString("\n  "))
+    Found(Lines(text).line(first.start), lines.mkString("\n  "))
   }
-
-  private def headline(scope: Scope, proposed: Set[Edge], considered: Int, result: Result): String = {
-    val after = scope.graph.without(result.removed)
-    val redundant = result.removed.count({ case (thy, imported) => after.ancestors(thy)(imported) })
-    name + ": " + scope.session + ": " + plural(considered, "import") + " in scope, " +
-      plural(proposed.size, "proposed removal") + ", " + result.removed.size + " removed (" + redundant +
-      " imported anyway, " + (result.removed.size - redundant) + " not needed) after " +
-      plural(result.builds, "build") + " of the copy"
-  }
-
-  private def kept(result: Result): List[String] = {
-    def edge(thy: String, imported: String): String = quoted(imported) + " in " + Long_Name.base_name(thy)
-    result.rejected.map({ case ((thy, imported), why) => "  kept " + edge(thy, imported) + ": " + why + " without it" }) :::
-    result.untried.map({ case (thy, imported) =>
-      "  kept " + edge(thy, imported) + ": not tried, out of builds (unused_imports_builds)" })
-  }
-
-  private def built(scope: Scope, after: Theory_Graph): List[String] = {
-    val added = dropped(scope, after)
-    val elsewhere =
-      if (scope.elsewhere.isEmpty) "no other session builds on " + scope.session
-      else plural(scope.elsewhere.length, "session") + " elsewhere that build on it: " +
-        commas(scope.elsewhere.take(8)) + (if (scope.elsewhere.length > 8) ", ..." else "")
-    (if (added.isEmpty) Nil
-     else List("  the ROOT's theories of " + scope.session + " get " + commas(added.map(Long_Name.base_name)) +
-       ", which only these imports kept in the session")) :::
-    List("  built: " + commas(scope.sessions) + "; not built: " + elsewhere)
-  }
-
-  /* Other sessions that a theory of these sessions imports, directly or not. */
-  private def needed_sessions(scope: Scope, graph: Theory_Graph): Set[String] =
-    scope.checked.flatMap(graph.ancestors).map(scope.structure.theory_qualifier).toSet -- scope.sessions
-
-  /* Build times, the critical path, and what the contexts lose. */
-  private def effect(scope: Scope, result: Result, baseline: Round, uses: Map[String, Uses]): List[String] = {
-    val graph = scope.graph
-    val after = graph.without(result.removed)
-
-    def total(round: Round): (Double, Double) =
-      round.built.values.foldLeft((0.0, 0.0)) { case ((elapsed, cpu), built) => (elapsed + built.elapsed, cpu + built.cpu) }
-    def path(imports: Theory_Graph, weight: String => Double): Double =
-      imports.critical_path(scope.checked.toSet, weight)._1
-    def time(round: Round)(thy: String): Double = round.timings.getOrElse(thy, 0.0)
-
-    val (elapsed_before, cpu_before) = total(baseline)
-    val (elapsed_after, cpu_after) = total(result.round)
-    val shrunk = scope.own.map(thy => thy -> (graph.ancestors(thy) -- after.ancestors(thy))).filter(_._2.nonEmpty)
-    val lost = shrunk.map({ case (thy, gone) => counts(uses.get(thy), gone) }).transpose.map(_.sum)
-    val unneeded = needed_sessions(scope, graph) -- needed_sessions(scope, after)
-
-    List(
-      "  sessions: " + seconds(elapsed_before) + " -> " + seconds(elapsed_after) + " elapsed, " +
-        seconds(cpu_before) + " -> " + seconds(cpu_after) + " CPU",
-      "  critical path: " + path(graph, _ => 1).toInt + " -> " + path(after, _ => 1).toInt + " theories, " +
-        seconds(path(graph, time(baseline))) + " -> " + seconds(path(after, time(result.round))) + " (command times)",
-      "  contexts: " + plural(shrunk.length, "theory", "theories") + " of " + scope.session + " lose " +
-        plural(shrunk.map(_._2.size).sum, "theory", "theories") + " in all" +
-        (if (lost.isEmpty) "" else ": " + describe_counts(lost))) :::
-    (if (unneeded.isEmpty) Nil else List("  no theory needs these sessions any more: " + commas(unneeded.toList.sorted)))
-  }
-
 
   /* the lint */
 
-  def run(options: Options, session: String, dirs: List[Path], progress: Progress, fix: Boolean): Unit = {
+  /* A theory's finding and the deletions that fix it. */
+  sealed case class Fix(found: Found, deletions: List[Text.Range])
+
+  /* By theory. Fixes only removals that need no change to ROOT. */
+  def check(options: Options, session: String, dirs: List[Path], progress: Progress,
+      only: Option[String] = None): Map[String, Fix] =
+    search(options, session, dirs, progress, only).fold(Map.empty) {
+      case Checked(scope, result, fixable, baseline, uses) =>
+        val graph = scope.graph
+        val added = dropped(scope, graph.without(result.removed)).map(scope.root_entry)
+        val theories = result.removed.map(_._1).toList.sorted
+        theories.map({ thy =>
+          val found = finding(scope, result, baseline, uses, thy)
+          val others = theories.filterNot(_ == thy).map(Long_Name.base_name)
+          val held = (result.removed -- fixable).toList.filter(_._1 == thy).map(_._2).sorted
+          val notes =
+            (if (others.isEmpty) Nil else List("checked together with the removals in " + commas(others))) :::
+            (if (held.isEmpty) Nil
+             else List("not fixed: " + held.map(quoted).mkString(", ") + ", as the ROOT's theories of " + session +
+               " would need " + commas_quote(added))) :::
+            (if (scope.elsewhere.isEmpty) Nil
+             else List("not checked: " + plural(scope.elsewhere.length, "session") + " elsewhere that build on it: " +
+               commas(scope.elsewhere.take(8)) + (if (scope.elsewhere.length > 8) ", ..." else "")))
+          val text = Symbol.encode(File.read(scope.path(thy)))
+          thy -> Fix(found.copy(message = (found.message :: notes).mkString("\n  ")),
+            Patch.import_deletions(text, indices(graph, thy, fixable)))
+        }).toMap
+    }
+
+  private case class Checked(scope: Scope, result: Result, fixable: Set[Edge], baseline: Round, uses: Map[String, Uses])
+
+  /* The removals that keep every theory in the session, built without the others. */
+  private def fixable(scope: Scope, copy: Copy, removed: Set[Edge]): Set[Edge] = {
+    val kept = removed.toList.sorted.foldLeft(Set.empty[Edge])((edges, edge) =>
+      if (dropped(scope, scope.graph.without(edges + edge)).isEmpty) edges + edge else edges)
+    if (kept == removed || (kept.nonEmpty && copy.build(kept).ok)) kept else Set.empty
+  }
+
+  private def search(options: Options, session: String, dirs: List[Path], progress: Progress,
+      only: Option[String]): Option[Checked] = {
     val distribution = options.bool("unused_imports_distribution")
     val scope = read_scope(options, session, dirs, progress)
     val graph = scope.graph
     val uses = ask_uses(options, scope, dirs, progress)
     val considered = scope.own.map(thy => graph.imports_of(thy).count(scope.in_scope(_, distribution))).sum
-    val proposed = propose(scope, uses, graph, distribution)
+    val proposed = propose(scope, uses, graph, distribution).filter(edge => only.forall(_ == edge._1))
     progress.echo(name + ": " + plural(proposed.size, "removal") + " proposed of " + plural(considered, "import") + " in scope")
 
-    if (proposed.isEmpty) progress.echo("\n0 findings")
+    if (proposed.isEmpty) None
     else {
       val outside = scope.structure.build_requirements(scope.sessions).filterNot(scope.sessions.contains)
       Patch.check_built(options, dirs, outside)
-      val keep = proper_string(options.string("unused_imports_dir")).map(Path.explode)
-      def body(dir: Path): Unit = {
+      Isabelle_System.with_tmp_dir(name) { dir =>
         val copy = new Copy(options, dirs, scope, dir + scope.dir.base, progress)
         try {
           val baseline = copy.build(Set.empty)
           if (!baseline.ok) error("The copy of " + session + " does not build as it is")
           val result = new Search(copy, scope, baseline, options.int("unused_imports_builds")).run(proposed)
-          report(scope, proposed, considered, result, baseline, uses, progress)
-          if (fix) apply_fix(scope, result, progress)
+          Some(Checked(scope, result, fixable(scope, copy, result.removed), baseline, uses))
         }
         finally { Patch.clean(options, copy.sessions) }
       }
-      keep match {
-        case Some(dir) => body(dir)
-        case None => Isabelle_System.with_tmp_dir(name)(body)
-      }
-    }
-  }
-
-  private def report(scope: Scope, proposed: Set[Edge], considered: Int, result: Result, baseline: Round,
-      uses: Map[String, Uses], progress: Progress): Unit = {
-    val theories = scope.own.filter(thy => result.removed.exists(_._1 == thy))
-    for (found <- theories.map(finding(scope, result, baseline, uses, _)).sortBy(found => (found.path.implode, found.line))) {
-      progress.echo("\n" + found.path.implode + ":" + found.line + ": " + found.message)
-    }
-    val after = scope.graph.without(result.removed)
-    val summary =
-      headline(scope, proposed, considered, result) :: kept(result) ::: built(scope, after) :::
-        effect(scope, result, baseline, uses)
-    progress.echo("\n" + summary.mkString("\n"))
-    progress.echo("\n" + theories.length + " findings")
-  }
-
-  private def apply_fix(scope: Scope, result: Result, progress: Progress): Unit = {
-    val graph = scope.graph
-    for (thy <- scope.own) {
-      val removed = indices(graph, thy, result.removed)
-      if (removed.nonEmpty) {
-        val path = scope.path(thy)
-        File.write(path, Patch.remove_imports(File.read(path), removed))
-        progress.echo("Removed " + plural(removed.size, "import") + " in " + path.implode)
-      }
-    }
-    val added = dropped(scope, graph.without(result.removed)).map(scope.root_entry)
-    if (added.nonEmpty) {
-      val root = scope.dir + Sessions.ROOT
-      File.write(root, Patch.add_theories(File.read(root), scope.session, added))
-      progress.echo("Added " + plural(added.length, "theory", "theories") + " to " + root.implode)
     }
   }
 }

@@ -12,6 +12,7 @@ const SOURCE: &str = "import A\ntype T deriving Show, Eq\ndef f n := g n\nby_mea
 struct Fake {
     broken: Vec<&'static str>,
     used_later: Vec<&'static str>,
+    fixed_ms: u64,
 }
 
 fn range(text: &str) -> Range {
@@ -29,7 +30,7 @@ fn piece(kind: &str, text: &str, deleted: &str, replacements: &[&str]) -> Piece 
         range: range(deleted),
         line: 1 + SOURCE[..range(deleted).start].matches('\n').count(),
         replacements: replacements.iter().map(|r| r.to_string()).collect(),
-        whole: None,
+        ..Piece::default()
     }
 }
 
@@ -41,10 +42,8 @@ fn decl(kind: &str, name: &str, text: &str, pieces: Vec<Piece>) -> Decl {
         range: range(text),
         line: 1 + SOURCE[..range(text).start].matches('\n').count(),
         ok: true,
-        steps: Vec::new(),
-        simps: Vec::new(),
         pieces,
-        probes: Vec::new(),
+        ..Decl::default()
     }
 }
 
@@ -70,8 +69,7 @@ impl Prover for Fake {
                 decl("definition", "T", "type T deriving Show, Eq", handlers),
                 decl("definition", "f", "def f n := g n\nby_measure n", measure),
             ],
-            diagnostics: Vec::new(),
-            commands: Vec::new(),
+            ..File::default()
         })
     }
 
@@ -83,6 +81,10 @@ impl Prover for Fake {
 impl Fake {
     fn answer(&self, question: &Question) -> Answer {
         let mut answer = Answer::unanswered(&question.key);
+        if let Ask::Replace { piece } = question.ask {
+            assert_eq!((question.decl.as_str(), piece), ("T:g", 0));
+            answer.suggestions = vec!["structural m".to_string(), "short".to_string()];
+        }
         let Ask::Run { edits } = &question.ask else {
             return answer;
         };
@@ -93,7 +95,7 @@ impl Fake {
                 || (whole_file && self.used_later.iter().any(|used| deleted.contains(used)))
         });
         answer.verdict = if fails { "fails" } else { "closes" }.to_string();
-        answer.ms = vec![if edits.is_empty() { 50 } else { 20 }; question.runs as usize];
+        answer.ms = vec![if edits.is_empty() { 50 } else { self.fixed_ms }; question.runs as usize];
         answer
     }
 }
@@ -115,6 +117,7 @@ fn a_public_handler_is_reported_and_a_private_one_removed() {
     let findings = lint(Fake {
         broken: vec!["structural m", "structural n"],
         used_later: vec![],
+        fixed_ms: 20,
     });
     assert_eq!(findings.len(), 1);
     assert!(
@@ -138,6 +141,7 @@ fn a_handler_the_file_uses_later_stays() {
     let findings = lint(Fake {
         broken: vec!["structural m", "structural n"],
         used_later: vec!["Eq"],
+        fixed_ms: 20,
     });
     assert_eq!(findings.len(), 1);
     assert!(!findings[0].message.contains("`Eq`"));
@@ -149,6 +153,7 @@ fn the_first_replacement_that_checks_is_taken() {
     let findings = lint(Fake {
         broken: vec!["structural m"],
         used_later: vec!["Show", "Eq"],
+        fixed_ms: 20,
     });
     assert_eq!(findings.len(), 1);
     assert!(
@@ -160,4 +165,36 @@ fn the_first_replacement_that_checks_is_taken() {
         fixed(&findings),
         "import A\ntype T deriving Show, Eq\ndef f n := g n\nstructural n"
     );
+}
+
+#[test]
+fn a_fix_that_saves_little_is_not_reported() {
+    let findings = lint(Fake {
+        broken: vec![],
+        used_later: vec![],
+        fixed_ms: 46,
+    });
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn replacements_the_server_left_out_are_asked_for() {
+    let mut prover = Fake {
+        broken: vec!["structural m"],
+        used_later: vec![],
+        fixed_ms: 20,
+    };
+    // without the file as a declaration, the server judges the edits itself
+    let decls = vec![decl(
+        "definition",
+        "g",
+        "def f n := g n",
+        vec![piece("command", "def", "def", &[])],
+    )];
+    let options = Options::default();
+    let answers = rounds::run(&mut prover, &Definitions, &decls, &options, None).unwrap();
+    let findings = Definitions.report(&decls, &answers, &options);
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].message.contains("nothing later needs"));
+    assert_eq!(findings[0].edits[0].text, "short");
 }

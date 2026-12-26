@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use xlint::lint::{Lint, Options};
 use xlint::lints::unused::Unused;
-use xlint::protocol::{Answer, Ask, Decl, File, Hello, Piece, Question, Range};
+use xlint::protocol::{Answer, Ask, Decl, Edit, File, Hello, Piece, Question, Range};
 use xlint::prover::{Prover, Result};
 use xlint::{fix, rounds};
 
@@ -24,8 +24,7 @@ impl Prover for Fake {
     fn load(&mut self, _file: &str) -> Result<File> {
         Ok(File {
             decls: self.decls.clone(),
-            diagnostics: Vec::new(),
-            commands: Vec::new(),
+            ..File::default()
         })
     }
 
@@ -62,9 +61,7 @@ impl Fake {
             key: question.key.clone(),
             verdict: if fails { "fails" } else { "closes" }.to_string(),
             ms,
-            message: String::new(),
-            suggestions: Vec::new(),
-            rules: Vec::new(),
+            ..Answer::default()
         }
     }
 }
@@ -78,8 +75,7 @@ fn piece(kind: &str, text: &str, start: usize) -> Piece {
             stop: start + text.len(),
         },
         line: 1,
-        replacements: Vec::new(),
-        whole: None,
+        ..Piece::default()
     }
 }
 
@@ -109,10 +105,8 @@ fn decl(key: &str, source: &str, pieces: &[(&str, &str)]) -> Decl {
         },
         line: 1,
         ok: true,
-        steps: Vec::new(),
-        simps: Vec::new(),
         pieces,
-        probes: Vec::new(),
+        ..Decl::default()
     }
 }
 
@@ -271,4 +265,30 @@ fn a_list_goes_with_its_brackets_once_every_item_goes() {
         fix::apply(source, &edits).unwrap(),
         "theorem t : g := by simp [b]"
     );
+}
+
+#[test]
+fn a_run_writes_one_fix_per_declaration() {
+    let finding = |lint: &str, decl: &str, start: usize| xlint::lint::Finding {
+        lint: lint.to_string(),
+        decl: decl.to_string(),
+        line: 1,
+        message: String::new(),
+        edits: vec![Edit {
+            range: Range {
+                start,
+                stop: start + 1,
+            },
+            text: String::new(),
+        }],
+    };
+    let findings = [
+        finding("unused", "a", 0),
+        finding("faster_step", "a", 5),
+        finding("faster_step", "b", 10),
+        finding("faster_step", "b", 15),
+    ];
+    let (edits, fixed) = fix::disjoint(&findings);
+    let starts: Vec<usize> = edits.iter().map(|e| e.range.start).collect();
+    assert_eq!((starts, fixed), (vec![0, 10], 2));
 }

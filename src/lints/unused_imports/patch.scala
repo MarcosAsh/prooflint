@@ -118,18 +118,20 @@ object Patch {
       .takeWhile({ case (token, _) => !token.is_keyword(Thy_Header.KEYWORDS) && !token.is_keyword(Thy_Header.ABBREVS) })
       .collect({ case (token, range) if token.is_proper => range })
 
-  /* The text without the imports at these indices, each with the white space before it. */
-  def remove_imports(text: String, indices: Set[Int]): String = {
+  /* Each import takes the white space before it. */
+  def import_deletions(text: String, indices: Set[Int]): List[Text.Range] = {
     val toks = header(text)
     val ranges = import_ranges(text)
     def start(range: Text.Range): Int =
       toks.collect({ case (token, before) if !token.is_space && before.stop <= range.start => before.stop })
         .lastOption.getOrElse(range.start)
-    indices.toList.sorted.reverse.foldLeft(text) { (edited, i) =>
-      val range = ranges(i)
-      edited.substring(0, start(range)).nn + edited.substring(range.stop)
-    }
+    indices.toList.sorted.map(i => Text.Range(start(ranges(i)), ranges(i).stop))
   }
+
+  def remove_imports(text: String, indices: Set[Int]): String =
+    import_deletions(text, indices).reverse.foldLeft(text) { (edited, range) =>
+      edited.substring(0, range.start).nn + edited.substring(range.stop)
+    }
 
 
   /* build */

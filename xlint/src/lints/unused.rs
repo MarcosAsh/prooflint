@@ -1,6 +1,6 @@
 //! Pieces a proof does not need, found by checking the declaration again without them.
 
-use crate::lint::{Answers, Finding, Lint, Options};
+use crate::lint::{Answers, Finding, Lint, Options, Search, answered};
 use crate::protocol::{Ask, Decl, Edit, Piece, Question, Range};
 
 pub struct Unused;
@@ -15,12 +15,11 @@ pub(crate) const IMPORTS: &str = "imports";
 fn kept(kind: &str) -> bool {
     kind == "assumption" || kind == "public import"
 }
+
 /// A piece other deletions can free, like a `have` nothing uses any more.
 const FREED: &str = "have";
 
-/// Questions still to ask, or the indexes of the unneeded pieces.
-type Search = Result<Vec<usize>, Vec<Question>>;
-
+#[derive(Default)]
 struct Unneeded {
     pieces: Vec<usize>,
     /// Median ms as written and with the fix, if they were timed.
@@ -52,32 +51,12 @@ pub(crate) fn joined(mut ranges: Vec<Range>) -> Vec<Edit> {
             _ => joined.push(range),
         }
     }
-    joined
-        .into_iter()
-        .map(|range| Edit {
-            range,
-            text: String::new(),
-        })
-        .collect()
+    joined.into_iter().map(Edit::delete).collect()
 }
 
-fn run(
-    decl: &Decl,
-    what: &str,
-    dropped: &[usize],
-    timeout_ms: u64,
-    runs: u32,
-    serial: bool,
-) -> Question {
+fn run(decl: &Decl, what: &str, dropped: &[usize], timeout_ms: u64) -> Question {
     let edits = deletions(decl, dropped);
-    Question {
-        key: format!("{}:{what}", decl.key),
-        decl: decl.key.clone(),
-        ask: Ask::Run { edits },
-        timeout_ms,
-        runs,
-        serial,
-    }
+    Question::new(decl, what, Ask::Run { edits }, timeout_ms)
 }
 
 struct Pieces<'a> {
@@ -92,14 +71,8 @@ impl Pieces<'_> {
         let mut sorted = pieces.to_vec();
         sorted.sort();
         let names: Vec<String> = sorted.iter().map(usize::to_string).collect();
-        run(
-            self.decl,
-            &format!("drop:{}", names.join(",")),
-            pieces,
-            self.budget_ms,
-            1,
-            false,
-        )
+        let what = format!("drop:{}", names.join(","));
+        run(self.decl, &what, pieces, self.budget_ms)
     }
 
     fn inside(&self, pieces: &[usize], piece: usize) -> bool {
@@ -112,18 +85,11 @@ impl Pieces<'_> {
 
     /// Each piece alone, then all the unneeded ones at once, else one at a time. The deletions
     /// may free pieces that were needed before.
-    fn search(&self) -> Search {
+    fn search(&self) -> Search<Vec<usize>> {
         let all: Vec<usize> = (0..self.decl.pieces.len()).collect();
         let alone: Vec<Question> = all.iter().map(|&i| self.drop(&[i])).collect();
-        let missing: Vec<Question> = alone
-            .iter()
-            .filter(|q| !self.answers.contains_key(&q.key))
-            .cloned()
-            .collect();
-        if !missing.is_empty() {
-            return Err(missing);
-        }
-        let closes = |i: &usize| self.answers[&alone[*i].key].closes();
+        let alone = answered(self.answers, alone)?;
+        let closes = |i: &usize| alone[*i].closes();
         let kind = |i: &usize| self.decl.pieces[*i].kind.as_str();
         let (unneeded, needed): (Vec<usize>, Vec<usize>) = all.iter().partition(|i| closes(i));
         let (statement, others): (Vec<usize>, Vec<usize>) =
@@ -138,7 +104,7 @@ impl Pieces<'_> {
     }
 
     /// On top of base: all pieces at once, else one at a time.
-    fn combine(&self, base: &[usize], pieces: &[usize]) -> Search {
+    fn combine(&self, base: &[usize], pieces: &[usize]) -> Search<Vec<usize>> {
         if pieces.is_empty() {
             return Ok(Vec::new());
         }
@@ -150,7 +116,7 @@ impl Pieces<'_> {
         }
     }
 
-    fn one_by_one(&self, base: &[usize], pieces: &[usize]) -> Search {
+    fn one_by_one(&self, base: &[usize], pieces: &[usize]) -> Search<Vec<usize>> {
         let mut kept: Vec<usize> = Vec::new();
         for (n, &piece) in pieces.iter().enumerate() {
             let so_far = [base, &kept[..]].concat();
@@ -188,18 +154,13 @@ impl Pieces<'_> {
 
 /// Run the declaration as written, which sets the budget; search; then time the fix, since a
 /// deletion can make a proof slower.
-fn check(decl: &Decl, answers: &Answers, options: &Options) -> Result<Unneeded, Vec<Question>> {
-    let original = run(decl, "original", &[], options.timeout_ms, 1, false);
-    let Some(answer) = answers.get(&original.key) else {
-        return Err(vec![original]);
-    };
-    if !answer.closes() {
-        return Ok(Unneeded {
-            pieces: Vec::new(),
-            medians: None,
-        });
+fn check(decl: &Decl, answers: &Answers, options: &Options) -> Search<Unneeded> {
+    let original = run(decl, "original", &[], options.timeout_ms);
+    let original = answered(answers, vec![original])?[0];
+    if !original.closes() {
+        return Ok(Unneeded::default());
     }
-    let budget_ms = options.budget_ms(answer);
+    let budget_ms = options.budget_ms(original);
     let pieces = Pieces {
         decl,
         answers,
@@ -214,15 +175,14 @@ fn check(decl: &Decl, answers: &Answers, options: &Options) -> Result<Unneeded, 
             medians: None,
         });
     }
-    let before = run(decl, "time:before", &[], budget_ms, options.runs, true);
-    let after = run(decl, "time:after", &fixed, budget_ms, options.runs, true);
-    match (answers.get(&before.key), answers.get(&after.key)) {
-        (Some(b), Some(a)) => {
-            let medians = (b.closes() && a.closes()).then(|| (b.median_ms(), a.median_ms()));
-            Ok(Unneeded { pieces, medians })
-        }
-        _ => Err(vec![before, after]),
-    }
+    let timing = |what, dropped| run(decl, what, dropped, budget_ms).timed(options.runs);
+    let times = answered(
+        answers,
+        vec![timing("time:before", &[]), timing("time:after", &fixed)],
+    )?;
+    let timed = times.iter().all(|answer| answer.closes());
+    let medians = timed.then(|| (times[0].median_ms(), times[1].median_ms()));
+    Ok(Unneeded { pieces, medians })
 }
 
 fn fix(decl: &Decl, pieces: &[usize]) -> Vec<usize> {

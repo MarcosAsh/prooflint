@@ -35,20 +35,4 @@ final class Theory_Graph(val imports: Map[String, List[String]]) {
   /* The theories of nodes whose ancestors differ in other. */
   def changed(other: Theory_Graph, nodes: Iterable[String]): Set[String] =
     nodes.filter(thy => ancestors(thy) != other.ancestors(thy)).toSet
-
-  /* The heaviest chain of imports within nodes: its weight and its theories, from the top. */
-  def critical_path(nodes: Set[String], weight: String => Double): (Double, List[String]) = {
-    val memo = mutable.Map.empty[String, (Double, List[String])]
-    def path(thy: String): (Double, List[String]) =
-      memo.get(thy) match {
-        case Some(found) => found
-        case None =>
-          val below = imports_of(thy).filter(nodes).map(path)
-          val (below_weight, below_path) = if (below.isEmpty) (0.0, Nil) else below.maxBy(_._1)
-          val found = (below_weight + weight(thy), thy :: below_path)
-          memo(thy) = found
-          found
-      }
-    if (nodes.isEmpty) (0.0, Nil) else nodes.toList.sorted.map(path).maxBy(_._1)
-  }
 }

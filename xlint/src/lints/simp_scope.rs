@@ -1,7 +1,7 @@
 //! Simplifier calls that use the whole simp set in a slow declaration, narrowed to the rules
 //! they used if that makes the declaration faster.
 
-use crate::lint::{Answers, Finding, Lint, Options};
+use crate::lint::{Answers, Finding, Lint, Options, Search, answered};
 use crate::protocol::{Answer, Ask, Decl, Edit, Question};
 
 pub struct SimpScope;
@@ -13,42 +13,28 @@ struct Narrowed {
     after: u64,
 }
 
-struct Search<'a> {
+struct Calls<'a> {
     decl: &'a Decl,
     answers: &'a Answers,
     options: &'a Options,
 }
 
-impl Search<'_> {
-    fn question(&self, what: &str, ask: Ask, timeout_ms: u64, runs: u32, serial: bool) -> Question {
-        Question {
-            key: format!("{}:scope:{what}", self.decl.key),
-            decl: self.decl.key.clone(),
-            ask,
-            timeout_ms,
-            runs,
-            serial,
-        }
+impl Calls<'_> {
+    fn question(&self, what: &str, ask: Ask, timeout_ms: u64) -> Question {
+        Question::new(self.decl, &format!("scope:{what}"), ask, timeout_ms)
     }
 
     fn run(&self, what: &str, edits: &[(usize, Edit)], timeout_ms: u64) -> Question {
         let edits = edits.iter().map(|(_, e)| e.clone()).collect();
-        self.question(what, Ask::Run { edits }, timeout_ms, 1, false)
+        self.question(what, Ask::Run { edits }, timeout_ms)
     }
 
-    fn answered(&self, questions: Vec<Question>) -> Result<Vec<&Answer>, Vec<Question>> {
-        let (known, missing): (Vec<Question>, Vec<Question>) = questions
-            .into_iter()
-            .partition(|q| self.answers.contains_key(&q.key));
-        if missing.is_empty() {
-            Ok(known.iter().map(|q| &self.answers[&q.key]).collect())
-        } else {
-            Err(missing)
-        }
+    fn answered(&self, questions: Vec<Question>) -> Search<Vec<&Answer>> {
+        answered(self.answers, questions)
     }
 
     /// Only a slow declaration is searched.
-    fn check(&self) -> Result<Option<Narrowed>, Vec<Question>> {
+    fn check(&self) -> Search<Option<Narrowed>> {
         if self.decl.simps.is_empty() {
             return Ok(None);
         }
@@ -61,17 +47,11 @@ impl Search<'_> {
     }
 
     /// All narrowed calls at once, else those that work alone, else the fastest of them.
-    fn search(&self, budget_ms: u64) -> Result<Option<Narrowed>, Vec<Question>> {
+    fn search(&self, budget_ms: u64) -> Search<Option<Narrowed>> {
         let calls = 0..self.decl.simps.len();
         let narrow = |call| {
             let ask = Ask::Narrow { call };
-            self.question(
-                &format!("narrow:{call}"),
-                ask,
-                self.options.timeout_ms,
-                1,
-                false,
-            )
+            self.question(&format!("narrow:{call}"), ask, self.options.timeout_ms)
         };
         let suggested = self.answered(calls.clone().map(narrow).collect())?;
         let edits: Vec<(usize, Edit)> = calls
@@ -97,11 +77,7 @@ impl Search<'_> {
         self.time(kept, budget_ms)
     }
 
-    fn alone(
-        &self,
-        edits: Vec<(usize, Edit)>,
-        budget_ms: u64,
-    ) -> Result<Vec<(usize, Edit)>, Vec<Question>> {
+    fn alone(&self, edits: Vec<(usize, Edit)>, budget_ms: u64) -> Search<Vec<(usize, Edit)>> {
         let one = |edit: &(usize, Edit)| {
             self.run(
                 &format!("one:{}", edit.0),
@@ -127,20 +103,16 @@ impl Search<'_> {
         Ok(working.into_iter().take(1).map(|(_, e)| e).collect())
     }
 
-    fn time(
-        &self,
-        edits: Vec<(usize, Edit)>,
-        budget_ms: u64,
-    ) -> Result<Option<Narrowed>, Vec<Question>> {
+    fn time(&self, edits: Vec<(usize, Edit)>, budget_ms: u64) -> Search<Option<Narrowed>> {
         let timing = |what: &str, edits: &[(usize, Edit)]| {
-            let edits = edits.iter().map(|(_, e)| e.clone()).collect();
-            self.question(what, Ask::Run { edits }, budget_ms, self.options.runs, true)
+            self.run(what, edits, budget_ms).timed(self.options.runs)
         };
         let times = self.answered(vec![
-            timing("time:before", &[]),
+            // later runs are faster, which must not favour the fix
             timing("time:after", &edits),
+            timing("time:before", &[]),
         ])?;
-        let (before, after) = (times[0], times[1]);
+        let (after, before) = (times[0], times[1]);
         let faster = before.closes()
             && after.closes()
             && after.median_ms() as f64 * self.options.simp_scope_speedup
@@ -157,8 +129,8 @@ fn searches<'a>(
     decls: &'a [Decl],
     answers: &'a Answers,
     options: &'a Options,
-) -> impl Iterator<Item = Search<'a>> {
-    decls.iter().filter(|d| d.ok).map(move |decl| Search {
+) -> impl Iterator<Item = Calls<'a>> {
+    decls.iter().filter(|d| d.ok).map(move |decl| Calls {
         decl,
         answers,
         options,

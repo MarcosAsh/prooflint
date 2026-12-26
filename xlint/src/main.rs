@@ -9,20 +9,24 @@ use xlint::session::Session;
 use xlint::{census, jobs, retime};
 
 const USAGE: &str = "Usage: xlint -s SERVER [-F] [-j N] [-l LINTS] [-L LOG] [-o NAME=VALUE] FILE...
+       xlint -s SERVER -S SESSION [-F] [-l LINTS] [-L LOG] [-o NAME=VALUE]
        xlint run -d OUT (-s SERVER | -x TOOL) [-p PROJECT] [-b CHECK] [-t SECONDS] [-j N]
                  [-l LINTS] [-o NAME=VALUE] [-f LIST] FILE...
        xlint census -s SERVER [-O TSV] [-n N] [-o timeout_ms=MS] FILE...
        xlint retime -s SERVER -I TSV [-O TSV] [-n N] [-o runs=N] [-o timeout_ms=MS]
 
   -s SERVER    the prover's server command, in one argument (\"lake exe xlint-lean\")
+  -S SESSION   lint all theories of an Isabelle session, checked once; unused_imports
+               only runs if -l names it
   -F           apply the fixes to the files
   -j N         files linted at once (default: the cores but two); with more than
                one, times are taken under load and the log says so
   -l LINTS     comma-separated lints to run (default: all)
   -L LOG       append every question and answer to LOG, as TSV
   -o NAME=VAL  set an option (timeout_ms, factor, batch, runs, unused_ahead,
-               faster_step_slow_ms, faster_step_speedup, simp_hygiene_min,
-               simp_scope_slow_ms, simp_scope_speedup)
+               faster_step_slow_ms, faster_step_speedup, faster_step_limit_ms,
+               faster_step_budget_ms, simp_hygiene_min, simp_scope_slow_ms,
+               simp_scope_speedup, definition_saving, probe_ms)
 
   run lints the files with -F on a copy of PROJECT, checks each fixed file,
   and adds the files up in OUT/summary.tsv; files that are done are skipped.
@@ -43,6 +47,7 @@ const USAGE: &str = "Usage: xlint -s SERVER [-F] [-j N] [-l LINTS] [-L LOG] [-o 
 struct Args {
     mode: String,
     server: Vec<String>,
+    session: Option<String>,
     fix: bool,
     lints: Option<Vec<String>>,
     log: Option<PathBuf>,
@@ -65,6 +70,7 @@ fn parse() -> Result<Args, String> {
     let mut args = Args {
         mode: "lint".to_string(),
         server: Vec::new(),
+        session: None,
         fix: false,
         lints: None,
         log: None,
@@ -90,6 +96,7 @@ fn parse() -> Result<Args, String> {
         let words = |text: String| text.split_whitespace().map(str::to_string).collect();
         match arg.as_str() {
             "-s" => args.server = words(value()?),
+            "-S" => args.session = Some(value()?),
             "-x" => args.tool = words(value()?),
             "-b" => args.check = words(value()?),
             "-d" => args.out = Some(PathBuf::from(value()?)),
@@ -117,10 +124,13 @@ fn parse() -> Result<Args, String> {
             _ => args.files.push(arg),
         }
     }
+    if args.session.is_some() && (args.mode != "lint" || !args.files.is_empty()) {
+        return Err("-S lints a whole session, without files or another mode".to_string());
+    }
     let nothing_to_read = if args.mode == "retime" {
         args.input.is_none()
     } else {
-        args.files.is_empty()
+        args.files.is_empty() && args.session.is_none()
     };
     if (args.server.is_empty() && args.tool.is_empty()) || nothing_to_read {
         return Err("a server and a file are needed".to_string());
@@ -131,7 +141,7 @@ fn parse() -> Result<Args, String> {
     Ok(args)
 }
 
-/// A server loads one file, so each file gets its own.
+/// Without a session, each file gets its own server.
 fn start(args: &Args) -> Result<Server, String> {
     let mut server = Server::start(&args.server)?;
     let hello = server.hello()?;
@@ -218,8 +228,14 @@ fn run_lint(args: &Args) -> Result<Option<usize>, String> {
         fix: args.fix,
         jobs: args.jobs,
     };
-    let start = || start(args).map(|server| Box::new(server) as Box<dyn Prover>);
-    let (findings, failed) = session.lint_files(&args.files, start, &mut std::io::stdout())?;
+    let mut out = std::io::stdout();
+    let (findings, failed) = match &args.session {
+        Some(name) => session.lint_session(&mut start(args)?, name, &mut out)?,
+        None => {
+            let start = || start(args).map(|server| Box::new(server) as Box<dyn Prover>);
+            session.lint_files(&args.files, start, &mut out)?
+        }
+    };
     if failed > 0 {
         return Err(format!("{failed} files failed"));
     }

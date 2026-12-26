@@ -1,4 +1,5 @@
 pub mod census;
+pub mod chance;
 pub mod corpus;
 pub mod fix;
 pub mod jobs;

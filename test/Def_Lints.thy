@@ -2,20 +2,20 @@ theory Def_Lints
   imports Main
 begin
 
-text \<open>Each definition says in a comment what datatype_plugins or fun_to_primrec should find. Both
+text \<open>Each definition says in a comment what definitions should find. Both
   look at the text after the definition, here and in Def_Lints_Use, which imports this theory.
-  Run with -o fun_slow=0.3 for the slow fun.\<close>
+\<close>
 
-(* datatype_plugins: `(plugins del: code extraction lifting "quickcheck" size transfer)` *)
+(* definitions: `(plugins del: code extraction lifting "quickcheck" size transfer)` *)
 datatype colour = Red | Green | Blue
 
 lemma "Red \<noteq> Green"
   by simp
 
-(* datatype_plugins: `(plugins del: code extraction lifting "quickcheck" transfer)`; size stays *)
+(* definitions: `(plugins del: code extraction lifting "quickcheck" transfer)`; size stays *)
 datatype 'a tree = Leaf | Node "'a tree" 'a "'a tree"
 
-(* fun_to_primrec: nothing, as a lemma below uses mirror.induct *)
+(* definitions: nothing, as a lemma below uses mirror.induct *)
 fun mirror :: "'a tree \<Rightarrow> 'a tree" where
   "mirror Leaf = Leaf"
 | "mirror (Node l x r) = Node (mirror r) x (mirror l)"
@@ -23,7 +23,7 @@ fun mirror :: "'a tree \<Rightarrow> 'a tree" where
 lemma "mirror (mirror t) = t"
   by (induction t rule: mirror.induct) simp_all
 
-(* fun_to_primrec: `primrec`, one equation per constructor and recursion on the list *)
+(* definitions: `primrec`, one equation per constructor and recursion on the list *)
 fun len :: "'a list \<Rightarrow> nat" where
   "len [] = 0"
 | "len (x # xs) = Suc (len xs)"
@@ -31,26 +31,26 @@ fun len :: "'a list \<Rightarrow> nat" where
 lemma "len (xs @ ys) = len xs + len ys"
   by (induction xs) simp_all
 
-(* fun_to_primrec: nothing, as Def_Lints_Use uses sum_upto.induct *)
+(* definitions: nothing, as Def_Lints_Use uses sum_upto.induct *)
 fun sum_upto :: "nat \<Rightarrow> nat" where
   "sum_upto 0 = 0"
 | "sum_upto (Suc n) = Suc n + sum_upto n"
 
-(* fun_to_primrec: nothing, the patterns are nested *)
+(* definitions: nothing, the patterns are nested *)
 fun fib :: "nat \<Rightarrow> nat" where
   "fib 0 = 0"
 | "fib (Suc 0) = 1"
 | "fib (Suc (Suc n)) = fib n + fib (Suc n)"
 
-(* fun_to_primrec: nothing, the patterns overlap *)
+(* definitions: nothing, the patterns overlap *)
 fun is_zero :: "nat \<Rightarrow> bool" where
   "is_zero 0 = True"
 | "is_zero n = False"
 
-(* datatype_plugins: `(plugins del: code extraction lifting "quickcheck" transfer)`; size stays *)
+(* definitions: `(plugins del: code extraction lifting "quickcheck" transfer)`; size stays *)
 datatype suit = Hearts | Diamonds | Clubs | Spades
 
-(* fun_to_primrec: slow fun, mostly its pattern proof; stays, patterns on several arguments *)
+(* definitions: nothing, patterns on several arguments *)
 fun beats :: "suit \<Rightarrow> suit \<Rightarrow> suit \<Rightarrow> bool" where
   "beats Hearts Hearts _ = False"
 | "beats Hearts Diamonds Hearts = True"

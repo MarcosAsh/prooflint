@@ -23,14 +23,7 @@ fn theorems(decls: &[Decl]) -> impl Iterator<Item = &Decl> {
 }
 
 fn question(decl: &Decl, options: &Options) -> Question {
-    Question {
-        key: format!("{}:stats", decl.key),
-        decl: decl.key.clone(),
-        ask: Ask::Stats,
-        timeout_ms: options.timeout_ms,
-        runs: 1,
-        serial: false,
-    }
+    Question::new(decl, "stats", Ask::Stats, options.timeout_ms)
 }
 
 /// `Namespace.name` is the rule of a declaration written as `name`.
@@ -87,11 +80,12 @@ impl Lint for SimpHygiene {
                 let at = declared.or(most.map(|(d, _)| *d));
                 let rewrote = match total.used {
                     0 => "never rewrote".to_string(),
+                    1 => "rewrote once".to_string(),
                     n => format!("rewrote {n} times"),
                 };
                 let advice = match declared {
-                    Some(_) => "declared here: drop its simp attribute, or `simp [-rule]` where it is not needed",
-                    None => "imported: `attribute [-simp]` in this file, or `simp [-rule]` in its steps",
+                    Some(_) => "declared here: consider limiting its simp attribute to the proofs that need it",
+                    None => "imported: try removing it from the local simp set",
                 };
                 Finding {
                     lint: self.name().to_string(),
